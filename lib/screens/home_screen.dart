@@ -15,10 +15,11 @@ import '../widgets/expense_card.dart';
 import '../widgets/summary_chips.dart';
 import 'lock_screen.dart';
 
-const _appVersion = 'v1.1.0';
+const _appVersion = 'v1.2.0';
 const _blue = Color(0xFF2563EB);
 const _green = Color(0xFF15803D);
 const _red = Color(0xFFDC2626);
+const _amber = Color(0xFFD97706);
 const _months = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
@@ -76,6 +77,8 @@ class _PropertyHomeState extends State<PropertyHome>
         _lockEnabled &&
         !_isLocked) {
       setState(() => _isLocked = true);
+    } else if (state == AppLifecycleState.resumed) {
+      _runAutoVacate(showNotice: true);
     }
   }
 
@@ -114,17 +117,21 @@ class _PropertyHomeState extends State<PropertyHome>
   int _rent(Tenant t, [String? k]) =>
       _i(_payments[k ?? _mKey]?[t.id]?['rent'], t.monthlyRent);
 
-  void _setPaid(Tenant t, int paid) =>
-      _payments.putIfAbsent(_mKey, () => {})[t.id] = {
-        'paid': paid,
-        'rent': _rent(t)
-      };
+  void _setPaid(Tenant t, int paid, [String? k]) {
+    final key = k ?? _mKey;
+    _payments.putIfAbsent(key, () => {})[t.id] = {
+      'paid': paid,
+      'rent': _rent(t, key),
+    };
+  }
 
-  void _setRent(Tenant t, int customRent) =>
-      _payments.putIfAbsent(_mKey, () => {})[t.id] = {
-        'paid': _paid(t),
-        'rent': customRent
-      };
+  void _setRent(Tenant t, int customRent, [String? k]) {
+    final key = k ?? _mKey;
+    _payments.putIfAbsent(key, () => {})[t.id] = {
+      'paid': _paid(t, key),
+      'rent': customRent,
+    };
+  }
 
   List<String> _prevMonths(Tenant t, String k) {
     if (t.joined.length < 7 || k.length < 7) return const [];
@@ -215,6 +222,51 @@ class _PropertyHomeState extends State<PropertyHome>
   String _roomName(String id) =>
       _rooms.where((r) => r.id == id).map((r) => r.name).join();
 
+  void _runAutoVacate({bool showNotice = false}) {
+    final todayIso = _iso(DateTime.now());
+    var count = 0;
+    for (final t in _tenants) {
+      if (t.autoVacate && !t.isVacated && t.vacateDate.isNotEmpty) {
+        if (todayIso.compareTo(t.vacateDate) >= 0) {
+          final vMonth = t.vacateDate.length >= 7
+              ? t.vacateDate.substring(0, 7)
+              : _mKey;
+          var note = 'Auto-vacated ${_fmt(t.vacateDate)}';
+          if (t.autoSettleDeposit && t.depositPaid > 0) {
+            final totalReq = _prevDueRaw(t, vMonth) + _rent(t, vMonth);
+            final paidNow = _paid(t, vMonth);
+            final dueBeforeDep = (totalReq - paidNow).clamp(0, 9999999);
+            final adj = dueBeforeDep.clamp(0, t.depositPaid);
+            final refund = t.depositPaid - adj;
+            final balAfterDep = dueBeforeDep - adj;
+            if (adj > 0) _setPaid(t, paidNow + adj, vMonth);
+            t.depositPaid = 0;
+            note += balAfterDep > 0
+                ? ' • Dep Adj ₹$adj • Due ₹$balAfterDep'
+                : ' • Dep Adj ₹$adj • Refund ₹$refund';
+          }
+          t.lastMonth = vMonth;
+          t.isVacated = true;
+          t.autoVacate = false;
+          t.vacateNote = note;
+          _addLog(
+            'Auto-Vacated: ${t.name}',
+            '${_roomName(t.roomId)} (Bed ${t.bedIndex + 1}) • $note',
+            'info',
+            tenantId: t.id,
+          );
+          count++;
+        }
+      }
+    }
+    if (count > 0) {
+      _saveData();
+      if (showNotice) {
+        _msg('$count tenant${count > 1 ? 's' : ''} auto-vacated today.');
+      }
+    }
+  }
+
   MonthSummary _summary([String? k]) {
     final key = k ?? _mKey, s = MonthSummary();
     for (final t in _tenants.where((t) => t.activeIn(key))) {
@@ -228,7 +280,10 @@ class _PropertyHomeState extends State<PropertyHome>
       s.prevDue += prevRaw;
       s.collected += p;
       s.depHeld += t.depositPaid;
-      s.depPending += (t.depositAmount - t.depositPaid).clamp(0, t.depositAmount);
+      if (t.occupiesBedIn(key)) {
+        s.depPending +=
+            (t.depositAmount - t.depositPaid).clamp(0, t.depositAmount);
+      }
 
       s.overdue += prevRem;
       final curOverdue = curRem > 0 && !DateTime.now().isBefore(_due(t, key));
@@ -262,7 +317,7 @@ class _PropertyHomeState extends State<PropertyHome>
 
   Map<String, dynamic> _backupMap() => {
         'app': 'EasyRent_Tracker',
-        'version': 4,
+        'version': 5,
         'appVersion': _appVersion,
         'lastBackupTime': _lastBackup,
         'rooms': _rooms.map((r) => r.toJson()).toList(),
@@ -293,6 +348,7 @@ class _PropertyHomeState extends State<PropertyHome>
       _importJson(raw, silent: true, save: false, legacyLock: legacy);
     }
     if (legacy) await _saveLock();
+    _runAutoVacate(showNotice: false);
     if (!mounted) return;
     setState(() => _isLocked = _lockEnabled);
     if (_lockEnabled) _biometricUnlock();
@@ -654,6 +710,7 @@ class _PropertyHomeState extends State<PropertyHome>
               if (room != null &&
                   _tenants.any((t) =>
                       t.roomId == room.id &&
+                      !t.isVacated &&
                       t.lastMonth.isEmpty &&
                       t.bedIndex >= beds)) {
                 _msg('Vacate tenants in beds above $beds first');
@@ -929,6 +986,439 @@ class _PropertyHomeState extends State<PropertyHome>
     );
   }
 
+  void _showSettlementDialog(RoomModel room, Tenant t,
+      {VoidCallback? onCompleted}) {
+    final today = DateTime.now();
+    var vDate = t.vacateDate.isNotEmpty
+        ? (DateTime.tryParse(t.vacateDate) ?? today)
+        : (_key(today) == _mKey
+            ? today
+            : DateTime(_month.year, _month.month, 15));
+    final initDays = vDate.day.clamp(1, 30);
+    final perDay = t.monthlyRent / 30.0;
+    final initRent = (perDay * initDays).round();
+
+    final daysC = TextEditingController(text: '$initDays');
+    final rentC = TextEditingController(text: '$initRent');
+    final extraC = TextEditingController(text: '0');
+    var autoAdjustDep = t.depositPaid > 0 ? t.autoSettleDeposit : false;
+    var markBalancePaid = true;
+
+    String buildReceipt({
+      required String vDateIso,
+      required String daysTxt,
+      required int prevDue,
+      required int proRent,
+      required int extra,
+      required int paidNow,
+      required int depUsed,
+      required int netSettle,
+    }) {
+      final b = StringBuffer()
+        ..writeln('=== FINAL SETTLEMENT RECEIPT ===')
+        ..writeln('Tenant: ${t.name} (${room.name} - Bed ${t.bedIndex + 1})')
+        ..writeln('Vacate Date: ${_fmt(vDateIso)} ($daysTxt days)');
+      if (prevDue > 0) b.writeln('Prev Month Balance: ₹$prevDue');
+      b.writeln('Current Rent ($daysTxt/30d): ₹$proRent');
+      if (extra > 0) b.writeln('Extra Charges: ₹$extra');
+      b.writeln('Total Charges: ₹${prevDue + proRent + extra}');
+      if (paidNow > 0) b.writeln('Already Paid: -₹$paidNow');
+      if (depUsed > 0) b.writeln('Security Deposit Held: -₹$depUsed');
+      b.writeln('--------------------------------');
+      if (netSettle > 0) {
+        b.writeln('REFUND TO TENANT: ₹$netSettle');
+      } else if (netSettle < 0) {
+        b.writeln('BALANCE TO PAY: ₹${-netSettle}');
+      } else {
+        b.writeln('STATUS: FULLY SETTLED (₹0)');
+      }
+      return b.toString();
+    }
+
+    showDialog(
+      context: context,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSt) {
+          final vDateIso = _iso(vDate);
+          final vMonth = _key(vDate);
+          final isFuture = vDateIso.compareTo(_iso(DateTime.now())) > 0;
+          final prevDue = _prevDueRaw(t, vMonth);
+          final paidNow = _paid(t, vMonth);
+          final proRent = _i(rentC.text.trim(), 0).clamp(0, 9999999);
+          final extra = _i(extraC.text.trim(), 0).clamp(0, 9999999);
+          final totalMonthCharge = proRent + extra;
+          final totalCharges = prevDue + totalMonthCharge;
+          final remBeforeDep = totalCharges - paidNow;
+          final depUsed = autoAdjustDep ? t.depositPaid : 0;
+          final netSettle = depUsed - remBeforeDep;
+
+          Widget row(String l, String v, {Color? c, bool bold = false}) =>
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(l,
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontWeight:
+                                bold ? FontWeight.bold : FontWeight.normal)),
+                    Text(v,
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: c,
+                            fontWeight:
+                                bold ? FontWeight.bold : FontWeight.w600)),
+                  ],
+                ),
+              );
+
+          return AlertDialog(
+            title: const Row(children: [
+              Icon(Icons.exit_to_app, color: _red),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text('Vacate & Settlement',
+                    style: TextStyle(fontSize: 17)),
+              ),
+            ]),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    InkWell(
+                      onTap: () async {
+                        final p = await showDatePicker(
+                          context: ctx,
+                          initialDate: vDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (p != null) {
+                          final d = p.day.clamp(1, 30);
+                          setSt(() {
+                            vDate = p;
+                            daysC.text = '$d';
+                            rentC.text = '${(perDay * d).round()}';
+                          });
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: InputDecoration(
+                          labelText: isFuture
+                              ? 'Vacate Date (Future → Auto-Vacate)'
+                              : 'Vacate Date',
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                          suffixIcon: const Icon(Icons.calendar_today_outlined,
+                              size: 18),
+                        ),
+                        child: Text(
+                          _fmt(vDateIso),
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(children: [
+                      Expanded(
+                        child: TextField(
+                          controller: daysC,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          decoration: const InputDecoration(
+                            labelText: 'Days (/30)',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          onChanged: (v) {
+                            final d = double.tryParse(v.trim());
+                            if (d != null && d >= 0) {
+                              setSt(() {
+                                rentC.text = '${(perDay * d).round()}';
+                              });
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: rentC,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Pro-Rata Rent (Editable)',
+                            prefixText: '₹ ',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          onChanged: (_) => setSt(() {}),
+                        ),
+                      ),
+                    ]),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: extraC,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Extra Charges / Deductions (Elec, Damage)',
+                        prefixText: '₹ ',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (_) => setSt(() {}),
+                    ),
+                    if (t.depositPaid > 0)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: autoAdjustDep,
+                        onChanged: (v) =>
+                            setSt(() => autoAdjustDep = v == true),
+                        title: Text(
+                          'Adjust Security Deposit (₹${t.depositPaid})',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    if (!isFuture && netSettle < 0)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: markBalancePaid,
+                        onChanged: (v) =>
+                            setSt(() => markBalancePaid = v == true),
+                        title: Text(
+                          'Mark remaining ₹${-netSettle} as paid now',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: (netSettle >= 0 ? _green : _red)
+                            .withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: (netSettle >= 0 ? _green : _red)
+                              .withOpacity(0.35),
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          if (prevDue > 0)
+                            row('Prev Month Balance', '₹$prevDue', c: _red),
+                          row('Current Month Rent', '₹$proRent'),
+                          if (extra > 0) row('Extra Charges', '₹$extra'),
+                          if (paidNow > 0)
+                            row('Already Paid', '-₹$paidNow', c: _green),
+                          if (autoAdjustDep && t.depositPaid > 0)
+                            row('Security Deposit Held', '-₹${t.depositPaid}',
+                                c: Colors.teal),
+                          const Divider(height: 12),
+                          row(
+                            netSettle > 0
+                                ? 'Refund to Tenant'
+                                : (netSettle < 0
+                                    ? 'Collect from Tenant'
+                                    : 'Final Settlement'),
+                            netSettle > 0
+                                ? '₹$netSettle'
+                                : (netSettle < 0
+                                    ? '₹${-netSettle}'
+                                    : 'Settled (₹0)'),
+                            c: netSettle >= 0 ? _green : _red,
+                            bold: true,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.receipt_long_outlined, size: 17),
+                        label: const Text('Share Settlement Receipt'),
+                        onPressed: () {
+                          final txt = buildReceipt(
+                            vDateIso: vDateIso,
+                            daysTxt: daysC.text.trim(),
+                            prevDue: prevDue,
+                            proRent: proRent,
+                            extra: extra,
+                            paidNow: paidNow,
+                            depUsed: depUsed,
+                            netSettle: netSettle,
+                          );
+                          Share.share(txt);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              if (isFuture)
+                FilledButton.tonal(
+                  onPressed: () {
+                    _setRent(t, totalMonthCharge, vMonth);
+                    t.vacateDate = vDateIso;
+                    t.autoVacate = true;
+                    t.autoSettleDeposit = autoAdjustDep;
+                    t.vacateNote =
+                        'Auto-vacate ${_fmt(vDateIso)} (${daysC.text.trim()}d) • Rent ₹$totalMonthCharge';
+                    _addLog(
+                      'Auto-Vacate Scheduled: ${t.name}',
+                      '${room.name} • Leaves ${_fmt(vDateIso)} • Rent ₹$totalMonthCharge',
+                      'info',
+                      tenantId: t.id,
+                    );
+                    _saveData();
+                    Navigator.pop(ctx);
+                    onCompleted?.call();
+                    _msg(
+                        '${t.name} will auto-vacate on ${_fmt(vDateIso)}.');
+                  },
+                  child: const Text('Schedule Auto-Vacate'),
+                ),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: _red),
+                onPressed: () {
+                  _setRent(t, totalMonthCharge, vMonth);
+                  var paidAdd = 0;
+                  if (autoAdjustDep && t.depositPaid > 0) {
+                    final needed = remBeforeDep.clamp(0, 9999999);
+                    final fromDep = needed.clamp(0, t.depositPaid);
+                    final extraCash = needed - fromDep;
+                    paidAdd = fromDep + (markBalancePaid ? extraCash : 0);
+                    if (paidAdd > 0) _setPaid(t, paidNow + paidAdd, vMonth);
+                    t.depositPaid = 0;
+                  } else if (markBalancePaid && remBeforeDep > 0) {
+                    paidAdd = remBeforeDep;
+                    _setPaid(t, paidNow + paidAdd, vMonth);
+                  }
+                  final settleLabel = netSettle > 0
+                      ? 'Refund ₹$netSettle'
+                      : (netSettle < 0
+                          ? (markBalancePaid
+                              ? 'Collected ₹${-netSettle}'
+                              : 'Pending Due ₹${-netSettle}')
+                          : 'Settled ₹0');
+                  t.lastMonth = vMonth;
+                  t.vacateDate = vDateIso;
+                  t.isVacated = true;
+                  t.autoVacate = false;
+                  t.vacateNote =
+                      'Vacated ${_fmt(vDateIso)} (${daysC.text.trim()}d) • Rent ₹$proRent${extra > 0 ? ' + Extra ₹$extra' : ''} • $settleLabel';
+                  _addLog(
+                    'Settled & Vacated: ${t.name}',
+                    '${room.name} (Bed ${t.bedIndex + 1}) • ${t.vacateNote}',
+                    'deposit',
+                    tenantId: t.id,
+                  );
+                  _saveData();
+                  Navigator.pop(ctx);
+                  onCompleted?.call();
+                  _msg('${t.name} vacated & bed is now vacant ($settleLabel).');
+                },
+                child: const Text('Settle & Vacate Now'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showVacatedSheet(RoomModel room, Tenant t) {
+    final totalDue = _totalDue(t);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${t.name} (Vacated)'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${room.name} • Bed ${t.bedIndex + 1}',
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            if (t.vacateNote.isNotEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.grey.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(t.vacateNote, style: const TextStyle(fontSize: 12)),
+              ),
+            const SizedBox(height: 8),
+            Text(
+                '$_mName Rent: ₹${_rent(t)} • Paid: ₹${_paid(t)}${totalDue > 0 ? ' • Unpaid Due: ₹$totalDue' : ' • Settled ✓'}',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: totalDue > 0 ? _red : _green,
+                )),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Share.share(
+                  'EasyRent Vacate Summary\nTenant: ${t.name} (${room.name})\n${t.vacateNote}\nRent: ₹${_rent(t)} | Paid: ₹${_paid(t)}');
+            },
+            child: const Text('Share'),
+          ),
+          TextButton(
+            onPressed: () async {
+              final bedTaken = _tenants.any((x) =>
+                  x.id != t.id &&
+                  x.roomId == room.id &&
+                  x.bedIndex == t.bedIndex &&
+                  x.occupiesBedIn(_mKey));
+              if (bedTaken) {
+                _msg('Bed ${t.bedIndex + 1} is already assigned to another tenant.');
+                return;
+              }
+              if (!await _confirm('Undo vacate for ${t.name}?',
+                  'Tenant will be restored to Bed ${t.bedIndex + 1}.')) {
+                return;
+              }
+              t.isVacated = false;
+              t.lastMonth = '';
+              t.vacateDate = '';
+              t.autoVacate = false;
+              _addLog('Vacate Undone: ${t.name}',
+                  '${room.name} (Bed ${t.bedIndex + 1})', 'info',
+                  tenantId: t.id);
+              _saveData();
+              if (mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Undo Vacate', style: TextStyle(color: _blue)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showBedSheet(RoomModel room, int bed, Tenant? t) {
     if (t == null) {
       _showTenantForm(room, bed, null);
@@ -960,25 +1450,11 @@ class _PropertyHomeState extends State<PropertyHome>
                 _showTenantForm(room, bed, t);
               }),
           IconButton(
+            tooltip: 'Vacate & Settlement',
             icon: const Icon(Icons.person_remove_outlined,
                 color: Colors.red, size: 20),
-            onPressed: () async {
-              if (!await _confirm('Vacate ${t.name}?',
-                  'Stays in $_mName and earlier months, removed from next month. Records are kept.')) {
-                return;
-              }
-              if (t.joined == _mKey &&
-                  !_payments.values.any((m) => m.containsKey(t.id))) {
-                _tenants.remove(t);
-              } else {
-                t.lastMonth = _mKey;
-              }
-              _addLog('Tenant Vacated: ${t.name}',
-                  '${room.name} (Bed ${bed + 1})', 'info',
-                  tenantId: t.id);
-              _saveData();
-              if (mounted) close();
-            },
+            onPressed: () =>
+                _showSettlementDialog(room, t, onCompleted: close),
           ),
         ]),
         content: SizedBox(
@@ -988,6 +1464,56 @@ class _PropertyHomeState extends State<PropertyHome>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (t.autoVacate && t.vacateDate.isNotEmpty) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _amber.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: _amber.withOpacity(0.5)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.event_available,
+                            size: 16, color: _amber),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Auto-Vacate: ${_fmt(t.vacateDate)}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: _amber,
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () {
+                            t.autoVacate = false;
+                            t.vacateDate = '';
+                            _addLog('Auto-Vacate Cancelled: ${t.name}',
+                                room.name, 'info',
+                                tenantId: t.id);
+                            _saveData();
+                            close();
+                            _msg('Scheduled auto-vacate cancelled.');
+                          },
+                          child: const Text(
+                            'Cancel',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: _red,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(10),
@@ -1008,7 +1534,8 @@ class _PropertyHomeState extends State<PropertyHome>
                         ),
                         const SizedBox(height: 2),
                       ],
-                      Text('Current Rent ($_mName): ₹$rent • Due Day: ${t.dueDay}'),
+                      Text(
+                          'Current Rent ($_mName): ₹$rent • Due Day: ${t.dueDay}'),
                       Text(
                         'Paid ($_mName): ₹$paid • Current Bal: ₹$curRem',
                         style: TextStyle(
@@ -1036,14 +1563,27 @@ class _PropertyHomeState extends State<PropertyHome>
                   ),
                 ),
                 const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.calculate_outlined, size: 18),
-                    label: const Text('30-Day Rent Calc (Editable)'),
-                    onPressed: () => _showProRataDialog(room, t, close),
+                Row(children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.calculate_outlined, size: 16),
+                      label: const Text('30-Day Calc',
+                          style: TextStyle(fontSize: 12)),
+                      onPressed: () => _showProRataDialog(room, t, close),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      icon: const Icon(Icons.exit_to_app,
+                          size: 16, color: _red),
+                      label: const Text('Vacate & Settle',
+                          style: TextStyle(fontSize: 12, color: _red)),
+                      onPressed: () =>
+                          _showSettlementDialog(room, t, onCompleted: close),
+                    ),
+                  ),
+                ]),
                 if (t.phone.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Row(children: [
@@ -1196,13 +1736,14 @@ class _PropertyHomeState extends State<PropertyHome>
 
   String _reportText() {
     final s = _summary(),
-        act = _tenants.where((t) => t.activeIn(_mKey)).toList();
+        act = _tenants.where((t) => t.activeIn(_mKey)).toList(),
+        occCount = _tenants.where((t) => t.occupiesBedIn(_mKey)).length;
     final beds = _rooms.fold(0, (a, r) => a + r.totalBeds),
         maxRent = _rooms.fold(0, (a, r) => a + r.totalBeds * r.defaultRent);
     final b = StringBuffer()
       ..writeln('=== EASYRENT REPORT ($_mName) • $_appVersion ===')
       ..writeln(
-          'Occupancy: ${act.length}/$beds beds (${(beds - act.length).clamp(0, beds)} vacant)')
+          'Occupancy: $occCount/$beds beds (${(beds - occCount).clamp(0, beds)} vacant)')
       ..writeln('Expected: ₹${s.expected} | Max potential: ₹$maxRent');
     if (s.prevDue > 0) {
       b.writeln('Carry Forward (Prev Due): ₹${s.prevDue}');
@@ -1241,8 +1782,13 @@ class _PropertyHomeState extends State<PropertyHome>
         final prevRaw = _prevDueRaw(t);
         final prevRem = _prevDueRemaining(t);
         final curRem = _curRentRemaining(t);
+        final vTag = t.isVacated && t.lastMonth == _mKey
+            ? ' [Vacated${t.vacateDate.isNotEmpty ? ' ${_fmt(t.vacateDate)}' : ''}]'
+            : (t.autoVacate && t.vacateDate.isNotEmpty
+                ? ' [Auto-Vacate ${_fmt(t.vacateDate)}]'
+                : '');
         b.writeln(
-            ' • ${t.name}: Rent ₹${_rent(t)} | Paid ₹${_paid(t)} | Dep ₹${t.depositPaid}/₹${t.depositAmount}');
+            ' • ${t.name}$vTag: Rent ₹${_rent(t)} | Paid ₹${_paid(t)} | Dep ₹${t.depositPaid}/₹${t.depositAmount}');
         if (prevRaw > 0) {
           b.writeln(
               '   ↳ Prev Balance: ₹$prevRaw (Rem ₹$prevRem) | Cur Bal: ₹$curRem | Total Due: ₹${prevRem + curRem}');
@@ -1271,7 +1817,7 @@ class _PropertyHomeState extends State<PropertyHome>
 
   Future<void> _shareCsv() async {
     final rows = [
-      'Room,Bed,Tenant,Phone,PrevDue,CurrentRent,Paid,PrevBal,CurrentBal,TotalDue,Status'
+      'Room,Bed,Tenant,Phone,PrevDue,CurrentRent,Paid,PrevBal,CurrentBal,TotalDue,Status,VacateDate'
     ];
     for (final t in _tenants.where((t) => t.activeIn(_mKey))) {
       final prevRaw = _prevDueRaw(t),
@@ -1280,10 +1826,13 @@ class _PropertyHomeState extends State<PropertyHome>
           prevRem = _prevDueRemaining(t),
           curRem = _curRentRemaining(t),
           tot = prevRem + curRem,
-          status =
-              tot == 0 ? 'Paid' : (_overdue(t, _mKey) ? 'Overdue' : 'Pending');
+          status = t.isVacated && t.lastMonth == _mKey
+              ? (tot == 0 ? 'Vacated-Settled' : 'Vacated-Due')
+              : (tot == 0
+                  ? 'Paid'
+                  : (_overdue(t, _mKey) ? 'Overdue' : 'Pending'));
       rows.add(
-          '${_csv(_roomName(t.roomId))},${t.bedIndex + 1},${_csv(t.name)},${_csv(t.phone)},$prevRaw,$r,$p,$prevRem,$curRem,$tot,$status');
+          '${_csv(_roomName(t.roomId))},${t.bedIndex + 1},${_csv(t.name)},${_csv(t.phone)},$prevRaw,$r,$p,$prevRem,$curRem,$tot,$status,${_csv(t.vacateDate)}');
     }
     try {
       final f = StorageService.writeTempFile(
@@ -1451,7 +2000,7 @@ class _PropertyHomeState extends State<PropertyHome>
     final fr = _rooms.where((r) => r.floor == fl).toList(),
         ids = fr.map((r) => r.id).toSet();
     final occ = _tenants
-            .where((t) => t.activeIn(_mKey) && ids.contains(t.roomId))
+            .where((t) => t.occupiesBedIn(_mKey) && ids.contains(t.roomId))
             .length,
         beds = fr.fold(0, (a, r) => a + r.totalBeds);
     return _card(
@@ -1648,8 +2197,15 @@ class _PropertyHomeState extends State<PropertyHome>
                           (room) => RoomCard(
                             room: room,
                             activeRoomTenants: _tenants
-                                .where(
-                                    (t) => t.roomId == room.id && t.activeIn(_mKey))
+                                .where((t) =>
+                                    t.roomId == room.id &&
+                                    t.occupiesBedIn(_mKey))
+                                .toList(),
+                            vacatedRoomTenants: _tenants
+                                .where((t) =>
+                                    t.roomId == room.id &&
+                                    t.isVacated &&
+                                    t.lastMonth == _mKey)
                                 .toList(),
                             getRent: _rent,
                             getPaid: _paid,
@@ -1658,6 +2214,7 @@ class _PropertyHomeState extends State<PropertyHome>
                             isOverdue: (t) => _overdue(t, _mKey),
                             onEditRoom: () => _showRoomDialog(room: room),
                             onTapBed: (bed, t) => _showBedSheet(room, bed, t),
+                            onTapVacated: (vt) => _showVacatedSheet(room, vt),
                           ),
                           'No rooms yet. Tap "Add room".',
                         ),
