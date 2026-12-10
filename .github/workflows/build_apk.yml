@@ -26,28 +26,40 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Generate Flutter Project & Add Dependencies
+      - name: Read App Version
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          echo "APP_VERSION=$VERSION" >> $GITHUB_ENV
+          echo "Detected version: $VERSION"
+
+      - name: Generate Flutter Project & Preserve Files
         run: |
           cp lib/main.dart /tmp/main.dart
-          flutter create --project-name easy_rent_tracker --org com.easyrent.tracker .
+          cp pubspec.yaml /tmp/pubspec.yaml
+          flutter create --project-name easyrent_tracker --org com.easyrent.tracker .
           cp /tmp/main.dart lib/main.dart
-          sed -i 's/android:label="easy_rent_tracker"/android:label="EasyRent Tracker"/g' android/app/src/main/AndroidManifest.xml
-          flutter pub add shared_preferences path_provider share_plus "file_picker:^8.1.2" url_launcher
+          cp /tmp/pubspec.yaml pubspec.yaml
+          sed -i 's/android:label="easyrent_tracker"/android:label="EasyRent Tracker"/g' android/app/src/main/AndroidManifest.xml
+          MAIN_ACT=$(find android/app/src/main -name "MainActivity.kt" -o -name "MainActivity.java" | head -n 1)
+          if [ -n "$MAIN_ACT" ]; then
+            sed -i 's/io.flutter.embedding.android.FlutterActivity/io.flutter.embedding.android.FlutterFragmentActivity/g' "$MAIN_ACT"
+            sed -i 's/FlutterActivity/FlutterFragmentActivity/g' "$MAIN_ACT"
+          fi
           flutter pub get
 
       - name: Build Release APK
         run: flutter build apk --release
 
-      - name: Rename APK for Direct Download
-        run: cp build/app/outputs/flutter-apk/app-release.apk EasyRent-Tracker.apk
+      - name: Rename APK with Version
+        run: cp build/app/outputs/flutter-apk/app-release.apk EasyRent-Tracker-v${{ env.APP_VERSION }}.apk
 
-      - name: Publish Direct APK to GitHub Releases
+      - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest-apk
-          name: EasyRent Tracker (Direct APK Download)
-          body: "Download EasyRent-Tracker.apk directly below and install on Android."
-          files: EasyRent-Tracker.apk
+          tag_name: v${{ env.APP_VERSION }}
+          name: EasyRent Tracker v${{ env.APP_VERSION }}
+          body: "Download EasyRent-Tracker-v${{ env.APP_VERSION }}.apk directly below and install on Android."
+          files: EasyRent-Tracker-v${{ env.APP_VERSION }}.apk
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
