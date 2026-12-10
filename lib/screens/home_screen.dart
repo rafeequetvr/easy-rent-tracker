@@ -15,7 +15,7 @@ import '../widgets/expense_card.dart';
 import '../widgets/summary_chips.dart';
 import 'lock_screen.dart';
 
-const _appVersion = 'v1.2.1';
+const _appVersion = 'v1.3.0';
 const _blue = Color(0xFF2563EB);
 const _green = Color(0xFF15803D);
 const _red = Color(0xFFDC2626);
@@ -133,6 +133,7 @@ class _PropertyHomeState extends State<PropertyHome>
     };
   }
 
+  /// Returns the most recent advance due date on or before [refDate].
   DateTime _lastDueDate(Tenant t, DateTime refDate) {
     final clean = DateTime(refDate.year, refDate.month, refDate.day);
     final lastThis = DateTime(clean.year, clean.month + 1, 0).day;
@@ -150,6 +151,17 @@ class _PropertyHomeState extends State<PropertyHome>
       prevMonth,
       t.dueDay > lastPrev ? lastPrev : t.dueDay,
     );
+  }
+
+  /// Advance cycle label for month key [k], e.g. "22 Nov – 22 Dec".
+  String _cycleLabel(Tenant t, [String? k]) {
+    final key = k ?? _mKey;
+    final start = _due(t, key);
+    final ny = start.month == 12 ? start.year + 1 : start.year;
+    final nm = start.month == 12 ? 1 : start.month + 1;
+    final lastNext = DateTime(ny, nm + 1, 0).day;
+    final end = DateTime(ny, nm, t.dueDay > lastNext ? lastNext : t.dueDay);
+    return '${start.day} ${_months[start.month - 1]} – ${end.day} ${_months[end.month - 1]}';
   }
 
   int _daysBetween(DateTime from, DateTime to) {
@@ -237,16 +249,53 @@ class _PropertyHomeState extends State<PropertyHome>
     final curRem = _curRentRemaining(t, _mKey);
     final d = DateTime.now().difference(_due(t, _mKey)).inDays;
     if (prevRem > 0 && DateTime.now().isBefore(_due(t, _mKey))) {
-      return 'Prev month due';
+      return 'Prev advance due';
     }
     final base = d <= 0 ? 'Due today' : '$d days late';
     if (prevRem > 0 && curRem > 0) return 'Prev due + $base';
-    if (prevRem > 0) return 'Prev month due';
+    if (prevRem > 0) return 'Prev advance due';
     return base;
   }
 
   String _roomName(String id) =>
       _rooms.where((r) => r.id == id).map((r) => r.name).join();
+
+  /// Resolves advance-billing settlement parameters when vacating on [vDate].
+  /// Because rent is paid in advance on each due date:
+  /// - If [vDate] is before [vDate]'s due day (e.g. due 22, vacate 10 Dec),
+  ///   the previous month's advance covered up to 22 Nov, so [vMonth]'s advance
+  ///   covers only [lastDue .. vDate] (18 days) instead of a full 30 days.
+  /// - If [vDate] is on or after [vDate]'s due day (e.g. due 22, vacate 28 Nov),
+  ///   [vMonth]'s advance covers [22 Nov .. 28 Nov] (6 days).
+  Map<String, dynamic> _advanceVacateCalc(Tenant t, DateTime vDate) {
+    final cleanV = DateTime(vDate.year, vDate.month, vDate.day);
+    final lastDue = _lastDueDate(t, cleanV);
+    final vMonth = _key(cleanV);
+    final cycleStart = _due(t, vMonth);
+    final days = _daysBetween(lastDue, cleanV);
+    final perDay = t.monthlyRent / 30.0;
+    final proRent = (perDay * days).round();
+
+    // Advance billing: the active cycle starting at [lastDue] is stored in
+    // [_key(lastDue)]. If [lastDue] belongs to the previous calendar month
+    // (i.e. cleanV is before vMonth's due day), the unbilled/partial cycle is
+    // settled in [vMonth] while the prior cycle (_key(lastDue)) represents the
+    // previous advance period.
+    final prevRaw = _prevDueRaw(t, vMonth);
+    final paidInVMonth = _paid(t, vMonth);
+
+    return {
+      'fromDate': lastDue,
+      'vDate': cleanV,
+      'vMonth': vMonth,
+      'cycleStart': cycleStart,
+      'days': days,
+      'perDay': perDay,
+      'proRent': proRent,
+      'prevDue': prevRaw,
+      'paidNow': paidInVMonth,
+    };
+  }
 
   void _runAutoVacate({bool showNotice = false}) {
     final todayIso = _iso(DateTime.now());
@@ -254,16 +303,22 @@ class _PropertyHomeState extends State<PropertyHome>
     for (final t in _tenants) {
       if (t.autoVacate && !t.isVacated && t.vacateDate.isNotEmpty) {
         if (todayIso.compareTo(t.vacateDate) >= 0) {
-          final vMonth = t.vacateDate.length >= 7
-              ? t.vacateDate.substring(0, 7)
-              : _mKey;
-          var note = 'Auto-vacated ${_fmt(t.vacateDate)}';
+          final vDate = DateTime.tryParse(t.vacateDate) ?? DateTime.now();
+          final calc = _advanceVacateCalc(t, vDate);
+          final vMonth = calc['vMonth'] as String;
+          final fromDate = calc['fromDate'] as DateTime;
+          final days = calc['days'] as int;
+          final proRent = _rent(t, vMonth);
+
+          var note =
+              'Auto-vacated ${_fmt(t.vacateDate)} (${_fmt(_iso(fromDate))}→${_fmt(t.vacateDate)}, ${days}d)';
           if (t.autoSettleDeposit && t.depositPaid > 0) {
-            final totalReq = _prevDueRaw(t, vMonth) + _rent(t, vMonth);
+            final totalReq = _prevDueRaw(t, vMonth) + proRent;
             final paidNow = _paid(t, vMonth);
             final dueBeforeDep = (totalReq - paidNow).clamp(0, 9999999);
             final adj = dueBeforeDep.clamp(0, t.depositPaid);
-            final refund = t.depositPaid - adj;
+            final refund = (t.depositPaid - adj) +
+                (paidNow - totalReq).clamp(0, 9999999);
             final balAfterDep = dueBeforeDep - adj;
             if (adj > 0) _setPaid(t, paidNow + adj, vMonth);
             t.depositPaid = 0;
@@ -790,8 +845,8 @@ class _PropertyHomeState extends State<PropertyHome>
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             _tf(nameC, 'Tenant Name'),
             _tf(phoneC, 'Phone Number', digits: true),
-            _tf(rentC, 'Monthly Rent (₹)', digits: true),
-            _tf(dueC, 'Rent Due Day (1-31)', digits: true),
+            _tf(rentC, 'Monthly Advance Rent (₹)', digits: true),
+            _tf(dueC, 'Advance Due Day (1-31)', digits: true),
             _tf(depTC, 'Total Deposit Agreed (₹)', digits: true),
             _tf(depPC, 'Deposit Paid (₹)', digits: true),
           ]),
@@ -851,22 +906,22 @@ class _PropertyHomeState extends State<PropertyHome>
     final today = DateTime(now.year, now.month, now.day);
     final lastDue = _lastDueDate(t, today);
     final sinceDueDays = _daysBetween(lastDue, today);
-    final daysC = TextEditingController(text: '30');
-    final amtC = TextEditingController(text: '${_rent(t)}');
-    var calcAmt = _rent(t);
+    final daysC = TextEditingController(text: '$sinceDueDays');
+    final perDay = t.monthlyRent / 30.0;
+    var calcAmt = (perDay * sinceDueDays).round();
+    final amtC = TextEditingController(text: '$calcAmt');
 
     showDialog(
       context: context,
       builder: (_) => StatefulBuilder(
         builder: (ctx, setSt) {
-          final perDay = t.monthlyRent / 30.0;
           final refund = t.depositPaid - calcAmt;
           return AlertDialog(
             title: const Row(children: [
               Icon(Icons.calculate_outlined, color: _blue),
               SizedBox(width: 8),
               Expanded(
-                child: Text('30-Day Rent Calculator',
+                child: Text('30-Day Advance Calculator',
                     style: TextStyle(fontSize: 16)),
               ),
             ]),
@@ -883,25 +938,9 @@ class _PropertyHomeState extends State<PropertyHome>
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      'Base Rent: ₹${t.monthlyRent}/month (₹${perDay.toStringAsFixed(1)}/day)\nDue Day: ${t.dueDay} • Deposit Held: ₹${t.depositPaid}',
+                      'Advance Rent: ₹${t.monthlyRent}/month (₹${perDay.toStringAsFixed(1)}/day)\nLast Due: ${_fmt(_iso(lastDue))} → Today: $sinceDueDays days\nDeposit Held: ₹${t.depositPaid}',
                       style: const TextStyle(fontSize: 12),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  ActionChip(
-                    avatar: const Icon(Icons.event, size: 15, color: _blue),
-                    label: Text(
-                      'Use Last Due (${_fmt(_iso(lastDue))} → Today: $sinceDueDays d)',
-                      style: const TextStyle(fontSize: 11.5),
-                    ),
-                    onPressed: () {
-                      final computed = (perDay * sinceDueDays).round();
-                      setSt(() {
-                        daysC.text = '$sinceDueDays';
-                        calcAmt = computed;
-                        amtC.text = '$computed';
-                      });
-                    },
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -909,7 +948,7 @@ class _PropertyHomeState extends State<PropertyHome>
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
                     decoration: const InputDecoration(
-                      labelText: 'Days Stayed (out of 30)',
+                      labelText: 'Days Stayed from Due Date (/30)',
                       isDense: true,
                       border: OutlineInputBorder(),
                     ),
@@ -991,7 +1030,7 @@ class _PropertyHomeState extends State<PropertyHome>
                       _setPaid(t, _paid(t) + deduct);
                     }
                     _addLog(
-                      '30-Day Rent Adjusted from Deposit: ₹$deduct',
+                      'Advance Rent Adjusted from Deposit: ₹$deduct',
                       '${t.name} (${room.name}) • ${daysC.text.trim()}d • Rent ₹$finalRent • $_mName',
                       'deposit',
                       tenantId: t.id,
@@ -1013,7 +1052,7 @@ class _PropertyHomeState extends State<PropertyHome>
                   }
                   _setRent(t, finalRent);
                   _addLog(
-                    '30-Day Rent Updated: ₹$finalRent',
+                    'Advance Rent Updated: ₹$finalRent',
                     '${t.name} (${room.name}) • ${daysC.text.trim()} days • $_mName',
                     'info',
                     tenantId: t.id,
@@ -1042,10 +1081,11 @@ class _PropertyHomeState extends State<PropertyHome>
             ? today
             : DateTime(_month.year, _month.month, 15));
     vDate = DateTime(vDate.year, vDate.month, vDate.day);
-    var fromDate = _lastDueDate(t, vDate);
+    final initCalc = _advanceVacateCalc(t, vDate);
+    var fromDate = initCalc['fromDate'] as DateTime;
     final perDay = t.monthlyRent / 30.0;
-    final initDays = _daysBetween(fromDate, vDate);
-    final initRent = (perDay * initDays).round();
+    final initDays = initCalc['days'] as int;
+    final initRent = initCalc['proRent'] as int;
 
     final daysC = TextEditingController(text: '$initDays');
     final rentC = TextEditingController(text: '$initRent');
@@ -1067,19 +1107,19 @@ class _PropertyHomeState extends State<PropertyHome>
       final b = StringBuffer()
         ..writeln('=== FINAL SETTLEMENT RECEIPT ===')
         ..writeln('Tenant: ${t.name} (${room.name} - Bed ${t.bedIndex + 1})')
-        ..writeln('From (Last Due): ${_fmt(fromDateIso)}')
+        ..writeln('Advance Due Date: ${_fmt(fromDateIso)}')
         ..writeln('Vacate Date: ${_fmt(vDateIso)} ($daysTxt days)');
-      if (prevDue > 0) b.writeln('Prev Month Balance: ₹$prevDue');
-      b.writeln('Rent ($daysTxt/30d): ₹$proRent');
+      if (prevDue > 0) b.writeln('Prev Advance Balance: ₹$prevDue');
+      b.writeln('Stay Rent ($daysTxt/30d): ₹$proRent');
       if (extra > 0) b.writeln('Extra Charges: ₹$extra');
       b.writeln('Total Charges: ₹${prevDue + proRent + extra}');
-      if (paidNow > 0) b.writeln('Already Paid: -₹$paidNow');
+      if (paidNow > 0) b.writeln('Advance Already Paid: -₹$paidNow');
       if (depUsed > 0) b.writeln('Security Deposit Held: -₹$depUsed');
       b.writeln('--------------------------------');
       if (netSettle > 0) {
         b.writeln('REFUND TO TENANT: ₹$netSettle');
       } else if (netSettle < 0) {
-        b.writeln('BALANCE TO PAY: ₹${-netSettle}');
+        b.writeln('COLLECT FROM TENANT: ₹${-netSettle}');
       } else {
         b.writeln('STATUS: FULLY SETTLED (₹0)');
       }
@@ -1094,6 +1134,18 @@ class _PropertyHomeState extends State<PropertyHome>
           final vDateIso = _iso(vDate);
           final vMonth = _key(vDate);
           final isFuture = vDateIso.compareTo(_iso(DateTime.now())) > 0;
+
+          // Advance billing logic:
+          // - Each month's record stores the advance starting on that month's due day.
+          // - When vacating on [vDate] BEFORE that month's due day (e.g. due 22,
+          //   vacate 10 Dec), the previous cycle (22 Oct – 22 Nov) is already settled
+          //   or carries its unpaid balance in [prevDue], and the unbilled period
+          //   from last due date (22 Nov → 10 Dec = 18 days) becomes [vMonth]'s
+          //   final rent instead of a full 30-day advance.
+          // - When vacating ON OR AFTER that month's due day (e.g. due 22,
+          //   vacate 28 Nov), [vMonth]'s advance (which started 22 Nov) is
+          //   pro-rated to 6 days (22 Nov → 28 Nov), and if full advance was
+          //   already paid in [vMonth], the unused advance is refunded!
           final prevDue = _prevDueRaw(t, vMonth);
           final paidNow = _paid(t, vMonth);
           final proRent = _i(rentC.text.trim(), 0).clamp(0, 9999999);
@@ -1222,7 +1274,7 @@ class _PropertyHomeState extends State<PropertyHome>
                     ]),
                     const SizedBox(height: 6),
                     Text(
-                      'Due Day: ${t.dueDay} • ₹${perDay.toStringAsFixed(1)}/day${isFuture ? ' • Future date → Auto-Vacate' : ''}',
+                      'Advance Due Day: ${t.dueDay} • ₹${perDay.toStringAsFixed(1)}/day${isFuture ? ' • Future date → Auto-Vacate' : ''}',
                       style:
                           TextStyle(fontSize: 11, color: Colors.grey.shade600),
                     ),
@@ -1255,7 +1307,7 @@ class _PropertyHomeState extends State<PropertyHome>
                           controller: rentC,
                           keyboardType: TextInputType.number,
                           decoration: const InputDecoration(
-                            labelText: 'Pro-Rata Rent (Editable)',
+                            labelText: 'Stay Rent (Editable)',
                             prefixText: '₹ ',
                             isDense: true,
                             border: OutlineInputBorder(),
@@ -1318,12 +1370,13 @@ class _PropertyHomeState extends State<PropertyHome>
                       child: Column(
                         children: [
                           if (prevDue > 0)
-                            row('Prev Month Balance', '₹$prevDue', c: _red),
+                            row('Prev Advance Balance', '₹$prevDue', c: _red),
                           row('Rent (${daysC.text.trim()}d from ${_fmt(fromDateIso)})',
                               '₹$proRent'),
                           if (extra > 0) row('Extra Charges', '₹$extra'),
                           if (paidNow > 0)
-                            row('Already Paid', '-₹$paidNow', c: _green),
+                            row('Advance Already Paid', '-₹$paidNow',
+                                c: _green),
                           if (autoAdjustDep && t.depositPaid > 0)
                             row('Security Deposit Held', '-₹${t.depositPaid}',
                                 c: Colors.teal),
@@ -1632,7 +1685,7 @@ class _PropertyHomeState extends State<PropertyHome>
                     children: [
                       if (prevRaw > 0) ...[
                         Text(
-                          'Prev Balance (Carry Forward): ₹$prevRaw${prevRem != prevRaw ? ' • Rem: ₹$prevRem' : ''}',
+                          'Prev Advance Balance: ₹$prevRaw${prevRem != prevRaw ? ' • Rem: ₹$prevRem' : ''}',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             color: prevRem > 0 ? _red : _green,
@@ -1641,7 +1694,7 @@ class _PropertyHomeState extends State<PropertyHome>
                         const SizedBox(height: 2),
                       ],
                       Text(
-                          'Current Rent ($_mName): ₹$rent • Due Day: ${t.dueDay}'),
+                          'Advance (${_cycleLabel(t)}): ₹$rent • Due Day: ${t.dueDay}'),
                       Text(
                         'Paid ($_mName): ₹$paid • Current Bal: ₹$curRem',
                         style: TextStyle(
@@ -1711,8 +1764,8 @@ class _PropertyHomeState extends State<PropertyHome>
                           final phone =
                               t.phone.replaceAll(RegExp(r'[^0-9]'), '');
                           final body = prevRem > 0
-                              ? 'Hello ${t.name}, your rent details for $_mName:\nPrev Balance: ₹$prevRem\nCurrent Rent: ₹$curRem\nTotal Due: ₹$totalDue\nPlease pay at the earliest. Thank you.'
-                              : 'Hello ${t.name}, regarding your rent for $_mName (Balance: ₹$curRem).';
+                              ? 'Hello ${t.name}, your advance rent details (${_cycleLabel(t)}):\nPrev Balance: ₹$prevRem\nCurrent Advance: ₹$curRem\nTotal Due: ₹$totalDue\nPlease pay at the earliest. Thank you.'
+                              : 'Hello ${t.name}, regarding your advance rent for ${_cycleLabel(t)} (Balance: ₹$curRem).';
                           final msg = Uri.encodeComponent(body);
                           launchUrl(
                             Uri.parse('https://wa.me/91$phone?text=$msg'),
@@ -1833,10 +1886,10 @@ class _PropertyHomeState extends State<PropertyHome>
     final total = prevRem + curRem;
     if (prevRem > 0) {
       Share.share(
-          'Hi ${t.name}, your rent details for $_mName:\nPrev Balance: ₹$prevRem\nCurrent Rent: ₹$curRem\nTotal Due: ₹$total\nPlease pay at the earliest. Thank you.');
+          'Hi ${t.name}, your advance rent details (${_cycleLabel(t)}):\nPrev Balance: ₹$prevRem\nCurrent Advance: ₹$curRem\nTotal Due: ₹$total\nPlease pay at the earliest. Thank you.');
     } else {
       Share.share(
-          'Hi ${t.name}, your rent of ₹$curRem for $_mName was due on ${_fmt(_iso(_due(t, _mKey)))}. Please pay at the earliest. Thank you.');
+          'Hi ${t.name}, your advance rent of ₹$curRem (${_cycleLabel(t)}) was due on ${_fmt(_iso(_due(t, _mKey)))}. Please pay at the earliest. Thank you.');
     }
   }
 
@@ -1871,7 +1924,7 @@ class _PropertyHomeState extends State<PropertyHome>
         if (prevRem > 0) {
           b.writeln(
               ' ! ${t.name} (${_roomName(t.roomId)}): Total ₹$tot • ${_lateText(t)}');
-          b.writeln('   Prev Due: ₹$prevRem | Current Rent Due: ₹$curRem');
+          b.writeln('   Prev Due: ₹$prevRem | Current Advance Due: ₹$curRem');
         } else {
           b.writeln(
               ' ! ${t.name} (${_roomName(t.roomId)}): ₹$curRem • ${_lateText(t)}');
@@ -1894,7 +1947,7 @@ class _PropertyHomeState extends State<PropertyHome>
                 ? ' [Auto-Vacate ${_fmt(t.vacateDate)}]'
                 : '');
         b.writeln(
-            ' • ${t.name}$vTag: Rent ₹${_rent(t)} | Paid ₹${_paid(t)} | Dep ₹${t.depositPaid}/₹${t.depositAmount}');
+            ' • ${t.name}$vTag (${_cycleLabel(t)}): Rent ₹${_rent(t)} | Paid ₹${_paid(t)} | Dep ₹${t.depositPaid}/₹${t.depositAmount}');
         if (prevRaw > 0) {
           b.writeln(
               '   ↳ Prev Balance: ₹$prevRaw (Rem ₹$prevRem) | Cur Bal: ₹$curRem | Total Due: ₹${prevRem + curRem}');
@@ -1923,7 +1976,7 @@ class _PropertyHomeState extends State<PropertyHome>
 
   Future<void> _shareCsv() async {
     final rows = [
-      'Room,Bed,Tenant,Phone,PrevDue,CurrentRent,Paid,PrevBal,CurrentBal,TotalDue,Status,VacateDate'
+      'Room,Bed,Tenant,Phone,Cycle,PrevDue,CurrentRent,Paid,PrevBal,CurrentBal,TotalDue,Status,VacateDate'
     ];
     for (final t in _tenants.where((t) => t.activeIn(_mKey))) {
       final prevRaw = _prevDueRaw(t),
@@ -1938,7 +1991,7 @@ class _PropertyHomeState extends State<PropertyHome>
                   ? 'Paid'
                   : (_overdue(t, _mKey) ? 'Overdue' : 'Pending'));
       rows.add(
-          '${_csv(_roomName(t.roomId))},${t.bedIndex + 1},${_csv(t.name)},${_csv(t.phone)},$prevRaw,$r,$p,$prevRem,$curRem,$tot,$status,${_csv(t.vacateDate)}');
+          '${_csv(_roomName(t.roomId))},${t.bedIndex + 1},${_csv(t.name)},${_csv(t.phone)},${_csv(_cycleLabel(t))},$prevRaw,$r,$p,$prevRem,$curRem,$tot,$status,${_csv(t.vacateDate)}');
     }
     try {
       final f = StorageService.writeTempFile(
