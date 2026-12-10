@@ -15,6 +15,7 @@ import '../widgets/expense_card.dart';
 import '../widgets/summary_chips.dart';
 import 'lock_screen.dart';
 
+const _appVersion = 'v1.1.0';
 const _blue = Color(0xFF2563EB);
 const _green = Color(0xFF15803D);
 const _red = Color(0xFFDC2626);
@@ -119,6 +120,73 @@ class _PropertyHomeState extends State<PropertyHome>
         'rent': _rent(t)
       };
 
+  void _setRent(Tenant t, int customRent) =>
+      _payments.putIfAbsent(_mKey, () => {})[t.id] = {
+        'paid': _paid(t),
+        'rent': customRent
+      };
+
+  List<String> _prevMonths(Tenant t, String k) {
+    if (t.joined.length < 7 || k.length < 7) return const [];
+    if (t.joined.compareTo(k) >= 0) return const [];
+    final sy = int.tryParse(t.joined.substring(0, 4));
+    final sm = int.tryParse(t.joined.substring(5, 7));
+    final ey = int.tryParse(k.substring(0, 4));
+    final em = int.tryParse(k.substring(5, 7));
+    if (sy == null || sm == null || ey == null || em == null) return const [];
+    final res = <String>[];
+    var y = sy, m = sm, guard = 0;
+    while ((y < ey || (y == ey && m < em)) && guard < 240) {
+      final mk = '$y-${m.toString().padLeft(2, '0')}';
+      if (t.activeIn(mk)) res.add(mk);
+      m++;
+      if (m > 12) {
+        m = 1;
+        y++;
+      }
+      guard++;
+    }
+    return res;
+  }
+
+  int _prevDueRaw(Tenant t, [String? k]) {
+    final key = k ?? _mKey;
+    final months = _prevMonths(t, key);
+    if (months.isEmpty) return 0;
+    var totalRent = 0, totalPaid = 0;
+    for (final m in months) {
+      totalRent += _rent(t, m);
+      totalPaid += _paid(t, m);
+    }
+    final diff = totalRent - totalPaid;
+    return diff > 0 ? diff : 0;
+  }
+
+  int _prevDueRemaining(Tenant t, [String? k]) {
+    final key = k ?? _mKey;
+    final prev = _prevDueRaw(t, key);
+    if (prev == 0) return 0;
+    final rem = prev - _paid(t, key);
+    return rem > 0 ? rem : 0;
+  }
+
+  int _curPaid(Tenant t, [String? k]) {
+    final key = k ?? _mKey;
+    final afterPrev = _paid(t, key) - _prevDueRaw(t, key);
+    return afterPrev > 0 ? afterPrev : 0;
+  }
+
+  int _curRentRemaining(Tenant t, [String? k]) {
+    final key = k ?? _mKey;
+    final rem = _rent(t, key) - _curPaid(t, key);
+    return rem > 0 ? rem : 0;
+  }
+
+  int _totalDue(Tenant t, [String? k]) {
+    final key = k ?? _mKey;
+    return _prevDueRemaining(t, key) + _curRentRemaining(t, key);
+  }
+
   DateTime _due(Tenant t, String k) {
     final y = int.parse(k.substring(0, 4)),
         m = int.parse(k.substring(5)),
@@ -126,12 +194,22 @@ class _PropertyHomeState extends State<PropertyHome>
     return DateTime(y, m, t.dueDay > last ? last : t.dueDay);
   }
 
-  bool _overdue(Tenant t, String k) =>
-      _paid(t, k) < _rent(t, k) && !DateTime.now().isBefore(_due(t, k));
+  bool _overdue(Tenant t, String k) {
+    if (_prevDueRemaining(t, k) > 0) return true;
+    return _curRentRemaining(t, k) > 0 && !DateTime.now().isBefore(_due(t, k));
+  }
 
   String _lateText(Tenant t) {
+    final prevRem = _prevDueRemaining(t, _mKey);
+    final curRem = _curRentRemaining(t, _mKey);
     final d = DateTime.now().difference(_due(t, _mKey)).inDays;
-    return d <= 0 ? 'Due today' : '$d days late';
+    if (prevRem > 0 && DateTime.now().isBefore(_due(t, _mKey))) {
+      return 'Prev month due';
+    }
+    final base = d <= 0 ? 'Due today' : '$d days late';
+    if (prevRem > 0 && curRem > 0) return 'Prev due + $base';
+    if (prevRem > 0) return 'Prev month due';
+    return base;
   }
 
   String _roomName(String id) =>
@@ -140,16 +218,27 @@ class _PropertyHomeState extends State<PropertyHome>
   MonthSummary _summary([String? k]) {
     final key = k ?? _mKey, s = MonthSummary();
     for (final t in _tenants.where((t) => t.activeIn(key))) {
-      final r = _rent(t, key), p = _paid(t, key), bal = (r - p).clamp(0, r);
+      final r = _rent(t, key);
+      final p = _paid(t, key);
+      final prevRaw = _prevDueRaw(t, key);
+      final prevRem = _prevDueRemaining(t, key);
+      final curRem = _curRentRemaining(t, key);
+
       s.expected += r;
+      s.prevDue += prevRaw;
       s.collected += p;
       s.depHeld += t.depositPaid;
       s.depPending += (t.depositAmount - t.depositPaid).clamp(0, t.depositAmount);
-      if (_overdue(t, key)) {
-        s.overdue += bal;
-        s.overdueList.add(t);
+
+      s.overdue += prevRem;
+      final curOverdue = curRem > 0 && !DateTime.now().isBefore(_due(t, key));
+      if (curOverdue) {
+        s.overdue += curRem;
       } else {
-        s.upcoming += bal;
+        s.upcoming += curRem;
+      }
+      if (prevRem > 0 || curOverdue) {
+        s.overdueList.add(t);
       }
     }
     s.expenses = _expenses
@@ -174,6 +263,7 @@ class _PropertyHomeState extends State<PropertyHome>
   Map<String, dynamic> _backupMap() => {
         'app': 'EasyRent_Tracker',
         'version': 4,
+        'appVersion': _appVersion,
         'lastBackupTime': _lastBackup,
         'rooms': _rooms.map((r) => r.toJson()).toList(),
         'tenants': _tenants.map((t) => t.toJson()).toList(),
@@ -214,7 +304,7 @@ class _PropertyHomeState extends State<PropertyHome>
       final d = Map<String, dynamic>.from(jsonDecode(raw) as Map);
       List<T> list<T>(String k, T Function(Map<String, dynamic>) f) =>
           (d[k] as List? ?? [])
-              .whereType<Map>()
+              .whereType()
               .map((e) => f(Map<String, dynamic>.from(e)))
               .toList();
       final rooms = list('rooms', RoomModel.fromJson),
@@ -606,8 +696,8 @@ class _PropertyHomeState extends State<PropertyHome>
         rentC =
             TextEditingController(text: '${t?.monthlyRent ?? room.defaultRent}'),
         dueC = TextEditingController(text: '${t?.dueDay ?? 5}'),
-        depTC = TextEditingController(text: '${t?.depositAmount ?? 5000}'),
-        depPC = TextEditingController(text: '${t?.depositPaid ?? 5000}');
+        depTC = TextEditingController(text: '${t?.depositAmount ?? 2000}'),
+        depPC = TextEditingController(text: '${t?.depositPaid ?? 2000}');
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
@@ -642,8 +732,8 @@ class _PropertyHomeState extends State<PropertyHome>
                     phone: '',
                     monthlyRent: 0,
                     dueDay: 5,
-                    depositAmount: 0,
-                    depositPaid: 0,
+                    depositAmount: 2000,
+                    depositPaid: 2000,
                     joined: _mKey,
                   );
               n.name = nameC.text.trim();
@@ -673,6 +763,172 @@ class _PropertyHomeState extends State<PropertyHome>
     );
   }
 
+  void _showProRataDialog(RoomModel room, Tenant t, VoidCallback onApplied) {
+    final daysC = TextEditingController(text: '30');
+    final amtC = TextEditingController(text: '${_rent(t)}');
+    var calcAmt = _rent(t);
+
+    showDialog(
+      context: context,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSt) {
+          final perDay = t.monthlyRent / 30.0;
+          final refund = t.depositPaid - calcAmt;
+          return AlertDialog(
+            title: const Row(children: [
+              Icon(Icons.calculate_outlined, color: _blue),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text('30-Day Rent Calculator',
+                    style: TextStyle(fontSize: 16)),
+              ),
+            ]),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Base Rent: ₹${t.monthlyRent}/month (₹${perDay.toStringAsFixed(1)}/day)\nDeposit Held: ₹${t.depositPaid}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: daysC,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Days Stayed (out of 30)',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (v) {
+                      final d = double.tryParse(v.trim());
+                      if (d != null && d >= 0) {
+                        final computed = (perDay * d).round();
+                        setSt(() {
+                          calcAmt = computed;
+                          amtC.text = '$computed';
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: amtC,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Calculated Rent (Editable)',
+                      prefixText: '₹ ',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (v) {
+                      setSt(() => calcAmt = _i(v.trim(), 0));
+                    },
+                  ),
+                  if (t.depositPaid > 0) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.teal.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Deposit Adjustment Preview:',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 12)),
+                          const SizedBox(height: 2),
+                          Text(
+                            refund >= 0
+                                ? 'Deposit ₹${t.depositPaid} - Rent ₹$calcAmt = Refund ₹$refund'
+                                : 'Deposit ₹${t.depositPaid} - Rent ₹$calcAmt = Balance Due ₹${-refund}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: refund >= 0 ? _green : _red,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              if (t.depositPaid > 0)
+                OutlinedButton(
+                  onPressed: () {
+                    final finalRent = _i(amtC.text.trim(), 0);
+                    if (finalRent < 0) {
+                      _msg('Enter a valid amount');
+                      return;
+                    }
+                    final deduct = finalRent.clamp(0, t.depositPaid);
+                    _setRent(t, finalRent);
+                    if (deduct > 0) {
+                      t.depositPaid -= deduct;
+                      _setPaid(t, _paid(t) + deduct);
+                    }
+                    _addLog(
+                      '30-Day Rent Adjusted from Deposit: ₹$deduct',
+                      '${t.name} (${room.name}) • ${daysC.text.trim()}d • Rent ₹$finalRent • $_mName',
+                      'deposit',
+                      tenantId: t.id,
+                    );
+                    _saveData();
+                    Navigator.pop(ctx);
+                    onApplied();
+                    _msg(
+                        'Rent set to ₹$finalRent & ₹$deduct adjusted from deposit.');
+                  },
+                  child: const Text('Adjust Deposit'),
+                ),
+              FilledButton(
+                onPressed: () {
+                  final finalRent = _i(amtC.text.trim(), 0);
+                  if (finalRent < 0) {
+                    _msg('Enter a valid amount');
+                    return;
+                  }
+                  _setRent(t, finalRent);
+                  _addLog(
+                    '30-Day Rent Updated: ₹$finalRent',
+                    '${t.name} (${room.name}) • ${daysC.text.trim()} days • $_mName',
+                    'info',
+                    tenantId: t.id,
+                  );
+                  _saveData();
+                  Navigator.pop(ctx);
+                  onApplied();
+                  _msg('$_mName rent updated to ₹$finalRent');
+                },
+                child: const Text('Set Rent'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   void _showBedSheet(RoomModel room, int bed, Tenant? t) {
     if (t == null) {
       _showTenantForm(room, bed, null);
@@ -680,7 +936,10 @@ class _PropertyHomeState extends State<PropertyHome>
     }
     final paid = _paid(t),
         rent = _rent(t),
-        bal = (rent - paid).clamp(0, rent),
+        prevRaw = _prevDueRaw(t),
+        prevRem = _prevDueRemaining(t),
+        curRem = _curRentRemaining(t),
+        totalDue = _totalDue(t),
         depBal = (t.depositAmount - t.depositPaid).clamp(0, t.depositAmount);
     final rentC = TextEditingController(), depC = TextEditingController();
     final logs = _logs.where((l) => l.tenantId == t.id).take(8).toList();
@@ -730,6 +989,7 @@ class _PropertyHomeState extends State<PropertyHome>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Container(
+                  width: double.infinity,
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: Colors.grey.withOpacity(0.15),
@@ -738,16 +998,34 @@ class _PropertyHomeState extends State<PropertyHome>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Monthly Rent: ₹$rent • Due Day: ${t.dueDay}'),
+                      if (prevRaw > 0) ...[
+                        Text(
+                          'Prev Balance (Carry Forward): ₹$prevRaw${prevRem != prevRaw ? ' • Rem: ₹$prevRem' : ''}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: prevRem > 0 ? _red : _green,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                      ],
+                      Text('Current Rent ($_mName): ₹$rent • Due Day: ${t.dueDay}'),
                       Text(
-                        'Paid ($_mName): ₹$paid • Balance: ₹$bal',
+                        'Paid ($_mName): ₹$paid • Current Bal: ₹$curRem',
                         style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: bal == 0
+                          fontWeight: FontWeight.w600,
+                          color: curRem == 0
                               ? _green
                               : (_overdue(t, _mKey) ? _red : _blue),
                         ),
                       ),
+                      if (prevRaw > 0)
+                        Text(
+                          'Total Due Now: ₹$totalDue',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: totalDue == 0 ? _green : _red,
+                          ),
+                        ),
                       const Divider(),
                       Text(
                         'Deposit Held: ₹${t.depositPaid} / ₹${t.depositAmount} ${depBal > 0 ? "(Due: ₹$depBal)" : "✓"}',
@@ -757,8 +1035,17 @@ class _PropertyHomeState extends State<PropertyHome>
                     ],
                   ),
                 ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.calculate_outlined, size: 18),
+                    label: const Text('30-Day Rent Calc (Editable)'),
+                    onPressed: () => _showProRataDialog(room, t, close),
+                  ),
+                ),
                 if (t.phone.isNotEmpty) ...[
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   Row(children: [
                     Expanded(
                       child: OutlinedButton.icon(
@@ -777,8 +1064,10 @@ class _PropertyHomeState extends State<PropertyHome>
                         onPressed: () {
                           final phone =
                               t.phone.replaceAll(RegExp(r'[^0-9]'), '');
-                          final msg = Uri.encodeComponent(
-                              'Hello ${t.name}, regarding your rent for $_mName.');
+                          final body = prevRem > 0
+                              ? 'Hello ${t.name}, your rent details for $_mName:\nPrev Balance: ₹$prevRem\nCurrent Rent: ₹$curRem\nTotal Due: ₹$totalDue\nPlease pay at the earliest. Thank you.'
+                              : 'Hello ${t.name}, regarding your rent for $_mName (Balance: ₹$curRem).';
+                          final msg = Uri.encodeComponent(body);
                           launchUrl(
                             Uri.parse('https://wa.me/91$phone?text=$msg'),
                             mode: LaunchMode.externalApplication,
@@ -796,7 +1085,7 @@ class _PropertyHomeState extends State<PropertyHome>
                     onPressed: () {
                       final add = _i(rentC.text, 0);
                       if (add > 0) {
-                        _setPaid(t, (paid + add).clamp(0, rent * 2));
+                        _setPaid(t, (paid + add).clamp(0, 9999999));
                         _addLog('Rent Received: +₹$add',
                             '${t.name} (${room.name}) • $_mName', 'rent',
                             tenantId: t.id);
@@ -809,8 +1098,9 @@ class _PropertyHomeState extends State<PropertyHome>
                   const SizedBox(width: 4),
                   OutlinedButton(
                     onPressed: () {
-                      _setPaid(t, rent);
-                      _addLog('Full Rent Paid: ₹$rent',
+                      final fullPay = prevRaw + rent;
+                      _setPaid(t, fullPay);
+                      _addLog('Full Rent Paid: ₹$fullPay',
                           '${t.name} (${room.name}) • $_mName', 'rent',
                           tenantId: t.id);
                       _saveData();
@@ -891,8 +1181,18 @@ class _PropertyHomeState extends State<PropertyHome>
     );
   }
 
-  void _remind(Tenant t) => Share.share(
-      'Hi ${t.name}, your rent of ₹${_rent(t) - _paid(t)} for $_mName was due on ${_fmt(_iso(_due(t, _mKey)))}. Please pay at the earliest. Thank you.');
+  void _remind(Tenant t) {
+    final prevRem = _prevDueRemaining(t);
+    final curRem = _curRentRemaining(t);
+    final total = prevRem + curRem;
+    if (prevRem > 0) {
+      Share.share(
+          'Hi ${t.name}, your rent details for $_mName:\nPrev Balance: ₹$prevRem\nCurrent Rent: ₹$curRem\nTotal Due: ₹$total\nPlease pay at the earliest. Thank you.');
+    } else {
+      Share.share(
+          'Hi ${t.name}, your rent of ₹$curRem for $_mName was due on ${_fmt(_iso(_due(t, _mKey)))}. Please pay at the earliest. Thank you.');
+    }
+  }
 
   String _reportText() {
     final s = _summary(),
@@ -900,10 +1200,14 @@ class _PropertyHomeState extends State<PropertyHome>
     final beds = _rooms.fold(0, (a, r) => a + r.totalBeds),
         maxRent = _rooms.fold(0, (a, r) => a + r.totalBeds * r.defaultRent);
     final b = StringBuffer()
-      ..writeln('=== EASYRENT REPORT ($_mName) ===')
+      ..writeln('=== EASYRENT REPORT ($_mName) • $_appVersion ===')
       ..writeln(
           'Occupancy: ${act.length}/$beds beds (${(beds - act.length).clamp(0, beds)} vacant)')
-      ..writeln('Expected: ₹${s.expected} | Max potential: ₹$maxRent')
+      ..writeln('Expected: ₹${s.expected} | Max potential: ₹$maxRent');
+    if (s.prevDue > 0) {
+      b.writeln('Carry Forward (Prev Due): ₹${s.prevDue}');
+    }
+    b
       ..writeln('Collected: ₹${s.collected}')
       ..writeln(
           'Pending: ₹${s.overdue + s.upcoming} (Overdue ₹${s.overdue} | Not yet due ₹${s.upcoming})')
@@ -914,8 +1218,17 @@ class _PropertyHomeState extends State<PropertyHome>
     if (s.overdueList.isNotEmpty) {
       b.writeln('\n=== OVERDUE ===');
       for (final t in s.overdueList) {
-        b.writeln(
-            ' ! ${t.name} (${_roomName(t.roomId)}): ₹${_rent(t) - _paid(t)} • ${_lateText(t)}');
+        final prevRem = _prevDueRemaining(t);
+        final curRem = _curRentRemaining(t);
+        final tot = prevRem + curRem;
+        if (prevRem > 0) {
+          b.writeln(
+              ' ! ${t.name} (${_roomName(t.roomId)}): Total ₹$tot • ${_lateText(t)}');
+          b.writeln('   Prev Due: ₹$prevRem | Current Rent Due: ₹$curRem');
+        } else {
+          b.writeln(
+              ' ! ${t.name} (${_roomName(t.roomId)}): ₹$curRem • ${_lateText(t)}');
+        }
       }
     }
 
@@ -925,8 +1238,15 @@ class _PropertyHomeState extends State<PropertyHome>
       final rt = act.where((t) => t.roomId == r.id).toList();
       if (rt.isEmpty) b.writeln(' All beds vacant');
       for (final t in rt) {
+        final prevRaw = _prevDueRaw(t);
+        final prevRem = _prevDueRemaining(t);
+        final curRem = _curRentRemaining(t);
         b.writeln(
             ' • ${t.name}: Rent ₹${_rent(t)} | Paid ₹${_paid(t)} | Dep ₹${t.depositPaid}/₹${t.depositAmount}');
+        if (prevRaw > 0) {
+          b.writeln(
+              '   ↳ Prev Balance: ₹$prevRaw (Rem ₹$prevRem) | Cur Bal: ₹$curRem | Total Due: ₹${prevRem + curRem}');
+        }
       }
     }
 
@@ -939,28 +1259,31 @@ class _PropertyHomeState extends State<PropertyHome>
     cat.forEach((k, v) => b.writeln(' • $k: ₹$v'));
 
     b.writeln('\n=== ${_month.year} (Collected - Expenses = Net) ===');
-    var yc = 0, ye = 0;
     for (var m = 1; m <= 12; m++) {
       final y = _summary('${_month.year}-${m.toString().padLeft(2, '0')}');
-      yc += y.collected;
-      ye += y.expenses;
       if (y.collected + y.expenses > 0) {
         b.writeln(
             ' ${_months[m - 1]}: ₹${y.collected} - ₹${y.expenses} = ₹${y.net}');
       }
     }
-    b.writeln(' Total: ₹$yc - ₹$ye = ₹${yc - ye}');
     return b.toString();
   }
 
   Future<void> _shareCsv() async {
-    final rows = ['Room,Bed,Tenant,Phone,Rent,Paid,Balance,Status'];
+    final rows = [
+      'Room,Bed,Tenant,Phone,PrevDue,CurrentRent,Paid,PrevBal,CurrentBal,TotalDue,Status'
+    ];
     for (final t in _tenants.where((t) => t.activeIn(_mKey))) {
-      final r = _rent(t),
+      final prevRaw = _prevDueRaw(t),
+          r = _rent(t),
           p = _paid(t),
-          status = p >= r ? 'Paid' : (_overdue(t, _mKey) ? 'Overdue' : 'Pending');
+          prevRem = _prevDueRemaining(t),
+          curRem = _curRentRemaining(t),
+          tot = prevRem + curRem,
+          status =
+              tot == 0 ? 'Paid' : (_overdue(t, _mKey) ? 'Overdue' : 'Pending');
       rows.add(
-          '${_csv(_roomName(t.roomId))},${t.bedIndex + 1},${_csv(t.name)},${_csv(t.phone)},$r,$p,${(r - p).clamp(0, r)},$status');
+          '${_csv(_roomName(t.roomId))},${t.bedIndex + 1},${_csv(t.name)},${_csv(t.phone)},$prevRaw,$r,$p,$prevRem,$curRem,$tot,$status');
     }
     try {
       final f = StorageService.writeTempFile(
@@ -995,8 +1318,12 @@ class _PropertyHomeState extends State<PropertyHome>
                     ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      title: Text('${t.name} • ₹${_rent(t) - _paid(t)}'),
-                      subtitle: Text(_lateText(t)),
+                      title: Text('${t.name} • ₹${_totalDue(t)}'),
+                      subtitle: Text(
+                        _prevDueRemaining(t) > 0
+                            ? 'Prev ₹${_prevDueRemaining(t)} + Cur ₹${_curRentRemaining(t)} • ${_lateText(t)}'
+                            : _lateText(t),
+                      ),
                       trailing: IconButton(
                           icon: const Icon(Icons.send, color: _green),
                           onPressed: () => _remind(t)),
@@ -1045,7 +1372,7 @@ class _PropertyHomeState extends State<PropertyHome>
                         color: Colors.blue.shade50,
                         borderRadius: BorderRadius.circular(12)),
                     child: Text(
-                      'Rooms: ${_rooms.length} | Tenants: ${_tenants.length} | Expenses: ${_expenses.length}\nLast Backup: $_lastBackup',
+                      'App Version: $_appVersion\nRooms: ${_rooms.length} | Tenants: ${_tenants.length} | Expenses: ${_expenses.length}\nLast Backup: $_lastBackup',
                       style: const TextStyle(fontSize: 12, color: Colors.black87),
                     ),
                   ),
@@ -1244,8 +1571,16 @@ class _PropertyHomeState extends State<PropertyHome>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Property Management',
-            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 17)),
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Property Management',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+            Text('EasyRent $_appVersion',
+                style: TextStyle(fontSize: 10, color: Colors.grey)),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: _darkMode ? 'Light mode' : 'Dark mode',
@@ -1318,6 +1653,8 @@ class _PropertyHomeState extends State<PropertyHome>
                                 .toList(),
                             getRent: _rent,
                             getPaid: _paid,
+                            getPrevDue: (t) => _prevDueRemaining(t, _mKey),
+                            getCurBal: (t) => _curRentRemaining(t, _mKey),
                             isOverdue: (t) => _overdue(t, _mKey),
                             onEditRoom: () => _showRoomDialog(room: room),
                             onTapBed: (bed, t) => _showBedSheet(room, bed, t),
