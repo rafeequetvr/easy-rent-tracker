@@ -10,7 +10,6 @@ class RoomCard extends StatelessWidget {
   final int Function(Tenant t) getPaid;
   final int Function(Tenant t) getPrevDue;
   final int Function(Tenant t) getCurBal;
-  final bool Function(Tenant t) isCurDue;
   final bool Function(Tenant t) isOverdue;
   final VoidCallback onEditRoom;
   final void Function(int bedIdx, Tenant? tenant) onTapBed;
@@ -25,7 +24,6 @@ class RoomCard extends StatelessWidget {
     required this.getPaid,
     required this.getPrevDue,
     required this.getCurBal,
-    required this.isCurDue,
     required this.isOverdue,
     required this.onEditRoom,
     required this.onTapBed,
@@ -167,12 +165,8 @@ class RoomCard extends StatelessWidget {
               final rent = getRent(t);
               final prevBal = getPrevDue(t);
               final curBal = getCurBal(t);
-              final curDue = isCurDue(t);
-              final dueNow = prevBal + (curDue ? curBal : 0);
               final totalBal = prevBal + curBal;
-              final displayAmt =
-                  totalBal == 0 ? rent : (dueNow > 0 ? dueNow : curBal);
-              final color = totalBal == 0 ? green : (dueNow > 0 ? red : blue);
+              final color = totalBal == 0 ? green : (isOverdue(t) ? red : blue);
               final hasSched = t.autoVacate && t.vacateDate.isNotEmpty;
               return InkWell(
                 onTap: () => onTapBed(bed, t),
@@ -219,17 +213,14 @@ class RoomCard extends StatelessWidget {
                                 ),
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              if (curBal > 0)
-                                Text(
-                                  curDue
-                                      ? 'Cur: ₹$curBal'
-                                      : 'Due ${t.dueDay}: ₹$curBal',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    color: curDue ? red : blue,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
+                              Text(
+                                'Cur: ₹$curBal',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: Colors.grey.shade700,
                                 ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ],
                             if (hasSched)
                               Text(
@@ -245,7 +236,7 @@ class RoomCard extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        '₹$displayAmt',
+                        '₹${totalBal == 0 ? rent : totalBal}',
                         style: TextStyle(
                             color: color,
                             fontWeight: FontWeight.bold,
