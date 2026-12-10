@@ -19,7 +19,8 @@ class Tenant {
   });
 
   bool activeIn(String k) =>
-      joined.compareTo(k) <= 0 && (lastMonth.isEmpty || k.compareTo(lastMonth) <= 0);
+      joined.compareTo(k) <= 0 &&
+      (lastMonth.isEmpty || k.compareTo(lastMonth) <= 0);
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -52,6 +53,7 @@ class Tenant {
 
 class MonthSummary {
   int expected = 0,
+      prevDue = 0,
       collected = 0,
       overdue = 0,
       upcoming = 0,
