@@ -15,7 +15,7 @@ import '../widgets/expense_card.dart';
 import '../widgets/summary_chips.dart';
 import 'lock_screen.dart';
 
-const _appVersion = 'v1.2.0';
+const _appVersion = 'v1.2.1';
 const _blue = Color(0xFF2563EB);
 const _green = Color(0xFF15803D);
 const _red = Color(0xFFDC2626);
@@ -131,6 +131,32 @@ class _PropertyHomeState extends State<PropertyHome>
       'paid': _paid(t, key),
       'rent': customRent,
     };
+  }
+
+  DateTime _lastDueDate(Tenant t, DateTime refDate) {
+    final clean = DateTime(refDate.year, refDate.month, refDate.day);
+    final lastThis = DateTime(clean.year, clean.month + 1, 0).day;
+    final thisDue = DateTime(
+      clean.year,
+      clean.month,
+      t.dueDay > lastThis ? lastThis : t.dueDay,
+    );
+    if (!clean.isBefore(thisDue)) return thisDue;
+    final prevYear = clean.month == 1 ? clean.year - 1 : clean.year;
+    final prevMonth = clean.month == 1 ? 12 : clean.month - 1;
+    final lastPrev = DateTime(prevYear, prevMonth + 1, 0).day;
+    return DateTime(
+      prevYear,
+      prevMonth,
+      t.dueDay > lastPrev ? lastPrev : t.dueDay,
+    );
+  }
+
+  int _daysBetween(DateTime from, DateTime to) {
+    final a = DateTime.utc(from.year, from.month, from.day);
+    final b = DateTime.utc(to.year, to.month, to.day);
+    final d = b.difference(a).inDays;
+    return d < 0 ? 0 : d;
   }
 
   List<String> _prevMonths(Tenant t, String k) {
@@ -821,6 +847,10 @@ class _PropertyHomeState extends State<PropertyHome>
   }
 
   void _showProRataDialog(RoomModel room, Tenant t, VoidCallback onApplied) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final lastDue = _lastDueDate(t, today);
+    final sinceDueDays = _daysBetween(lastDue, today);
     final daysC = TextEditingController(text: '30');
     final amtC = TextEditingController(text: '${_rent(t)}');
     var calcAmt = _rent(t);
@@ -853,11 +883,27 @@ class _PropertyHomeState extends State<PropertyHome>
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      'Base Rent: ₹${t.monthlyRent}/month (₹${perDay.toStringAsFixed(1)}/day)\nDeposit Held: ₹${t.depositPaid}',
+                      'Base Rent: ₹${t.monthlyRent}/month (₹${perDay.toStringAsFixed(1)}/day)\nDue Day: ${t.dueDay} • Deposit Held: ₹${t.depositPaid}',
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                  ActionChip(
+                    avatar: const Icon(Icons.event, size: 15, color: _blue),
+                    label: Text(
+                      'Use Last Due (${_fmt(_iso(lastDue))} → Today: $sinceDueDays d)',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    onPressed: () {
+                      final computed = (perDay * sinceDueDays).round();
+                      setSt(() {
+                        daysC.text = '$sinceDueDays';
+                        calcAmt = computed;
+                        amtC.text = '$computed';
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 10),
                   TextField(
                     controller: daysC,
                     keyboardType:
@@ -988,14 +1034,17 @@ class _PropertyHomeState extends State<PropertyHome>
 
   void _showSettlementDialog(RoomModel room, Tenant t,
       {VoidCallback? onCompleted}) {
-    final today = DateTime.now();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
     var vDate = t.vacateDate.isNotEmpty
         ? (DateTime.tryParse(t.vacateDate) ?? today)
         : (_key(today) == _mKey
             ? today
             : DateTime(_month.year, _month.month, 15));
-    final initDays = vDate.day.clamp(1, 30);
+    vDate = DateTime(vDate.year, vDate.month, vDate.day);
+    var fromDate = _lastDueDate(t, vDate);
     final perDay = t.monthlyRent / 30.0;
+    final initDays = _daysBetween(fromDate, vDate);
     final initRent = (perDay * initDays).round();
 
     final daysC = TextEditingController(text: '$initDays');
@@ -1005,6 +1054,7 @@ class _PropertyHomeState extends State<PropertyHome>
     var markBalancePaid = true;
 
     String buildReceipt({
+      required String fromDateIso,
       required String vDateIso,
       required String daysTxt,
       required int prevDue,
@@ -1017,9 +1067,10 @@ class _PropertyHomeState extends State<PropertyHome>
       final b = StringBuffer()
         ..writeln('=== FINAL SETTLEMENT RECEIPT ===')
         ..writeln('Tenant: ${t.name} (${room.name} - Bed ${t.bedIndex + 1})')
+        ..writeln('From (Last Due): ${_fmt(fromDateIso)}')
         ..writeln('Vacate Date: ${_fmt(vDateIso)} ($daysTxt days)');
       if (prevDue > 0) b.writeln('Prev Month Balance: ₹$prevDue');
-      b.writeln('Current Rent ($daysTxt/30d): ₹$proRent');
+      b.writeln('Rent ($daysTxt/30d): ₹$proRent');
       if (extra > 0) b.writeln('Extra Charges: ₹$extra');
       b.writeln('Total Charges: ₹${prevDue + proRent + extra}');
       if (paidNow > 0) b.writeln('Already Paid: -₹$paidNow');
@@ -1039,6 +1090,7 @@ class _PropertyHomeState extends State<PropertyHome>
       context: context,
       builder: (_) => StatefulBuilder(
         builder: (ctx, setSt) {
+          final fromDateIso = _iso(fromDate);
           final vDateIso = _iso(vDate);
           final vMonth = _key(vDate);
           final isFuture = vDateIso.compareTo(_iso(DateTime.now())) > 0;
@@ -1058,11 +1110,14 @@ class _PropertyHomeState extends State<PropertyHome>
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(l,
-                        style: TextStyle(
-                            fontSize: 12,
-                            fontWeight:
-                                bold ? FontWeight.bold : FontWeight.normal)),
+                    Flexible(
+                      child: Text(l,
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight:
+                                  bold ? FontWeight.bold : FontWeight.normal)),
+                    ),
+                    const SizedBox(width: 8),
                     Text(v,
                         style: TextStyle(
                             fontSize: 12,
@@ -1089,40 +1144,89 @@ class _PropertyHomeState extends State<PropertyHome>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    InkWell(
-                      onTap: () async {
-                        final p = await showDatePicker(
-                          context: ctx,
-                          initialDate: vDate,
-                          firstDate: DateTime(2020),
-                          lastDate: DateTime(2035),
-                        );
-                        if (p != null) {
-                          final d = p.day.clamp(1, 30);
-                          setSt(() {
-                            vDate = p;
-                            daysC.text = '$d';
-                            rentC.text = '${(perDay * d).round()}';
-                          });
-                        }
-                      },
-                      child: InputDecorator(
-                        decoration: InputDecoration(
-                          labelText: isFuture
-                              ? 'Vacate Date (Future → Auto-Vacate)'
-                              : 'Vacate Date',
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                          suffixIcon: const Icon(Icons.calendar_today_outlined,
-                              size: 18),
-                        ),
-                        child: Text(
-                          _fmt(vDateIso),
-                          style: const TextStyle(fontWeight: FontWeight.w600),
+                    Row(children: [
+                      Expanded(
+                        child: InkWell(
+                          onTap: () async {
+                            final p = await showDatePicker(
+                              context: ctx,
+                              initialDate: fromDate,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2035),
+                            );
+                            if (p != null) {
+                              final cleanP = DateTime(p.year, p.month, p.day);
+                              final d = _daysBetween(cleanP, vDate);
+                              setSt(() {
+                                fromDate = cleanP;
+                                daysC.text = '$d';
+                                rentC.text = '${(perDay * d).round()}';
+                              });
+                            }
+                          },
+                          child: InputDecorator(
+                            decoration: const InputDecoration(
+                              labelText: 'From (Last Due)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 10),
+                            ),
+                            child: Text(
+                              _fmt(fromDateIso),
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w600, fontSize: 12.5),
+                            ),
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: InkWell(
+                          onTap: () async {
+                            final p = await showDatePicker(
+                              context: ctx,
+                              initialDate: vDate,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2035),
+                            );
+                            if (p != null) {
+                              final cleanV = DateTime(p.year, p.month, p.day);
+                              final newFrom = _lastDueDate(t, cleanV);
+                              final d = _daysBetween(newFrom, cleanV);
+                              setSt(() {
+                                vDate = cleanV;
+                                fromDate = newFrom;
+                                daysC.text = '$d';
+                                rentC.text = '${(perDay * d).round()}';
+                              });
+                            }
+                          },
+                          child: InputDecorator(
+                            decoration: InputDecoration(
+                              labelText:
+                                  isFuture ? 'Vacate (Auto)' : 'Vacate Date',
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 10),
+                            ),
+                            child: Text(
+                              _fmt(vDateIso),
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w600, fontSize: 12.5),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ]),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Due Day: ${t.dueDay} • ₹${perDay.toStringAsFixed(1)}/day${isFuture ? ' • Future date → Auto-Vacate' : ''}',
+                      style:
+                          TextStyle(fontSize: 11, color: Colors.grey.shade600),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     Row(children: [
                       Expanded(
                         child: TextField(
@@ -1215,7 +1319,8 @@ class _PropertyHomeState extends State<PropertyHome>
                         children: [
                           if (prevDue > 0)
                             row('Prev Month Balance', '₹$prevDue', c: _red),
-                          row('Current Month Rent', '₹$proRent'),
+                          row('Rent (${daysC.text.trim()}d from ${_fmt(fromDateIso)})',
+                              '₹$proRent'),
                           if (extra > 0) row('Extra Charges', '₹$extra'),
                           if (paidNow > 0)
                             row('Already Paid', '-₹$paidNow', c: _green),
@@ -1248,6 +1353,7 @@ class _PropertyHomeState extends State<PropertyHome>
                         label: const Text('Share Settlement Receipt'),
                         onPressed: () {
                           final txt = buildReceipt(
+                            fromDateIso: fromDateIso,
                             vDateIso: vDateIso,
                             daysTxt: daysC.text.trim(),
                             prevDue: prevDue,
@@ -1278,10 +1384,10 @@ class _PropertyHomeState extends State<PropertyHome>
                     t.autoVacate = true;
                     t.autoSettleDeposit = autoAdjustDep;
                     t.vacateNote =
-                        'Auto-vacate ${_fmt(vDateIso)} (${daysC.text.trim()}d) • Rent ₹$totalMonthCharge';
+                        'Auto-vacate ${_fmt(vDateIso)} (${_fmt(fromDateIso)}→${_fmt(vDateIso)}, ${daysC.text.trim()}d) • Rent ₹$totalMonthCharge';
                     _addLog(
                       'Auto-Vacate Scheduled: ${t.name}',
-                      '${room.name} • Leaves ${_fmt(vDateIso)} • Rent ₹$totalMonthCharge',
+                      '${room.name} • ${_fmt(fromDateIso)}→${_fmt(vDateIso)} (${daysC.text.trim()}d) • Rent ₹$totalMonthCharge',
                       'info',
                       tenantId: t.id,
                     );
@@ -1321,7 +1427,7 @@ class _PropertyHomeState extends State<PropertyHome>
                   t.isVacated = true;
                   t.autoVacate = false;
                   t.vacateNote =
-                      'Vacated ${_fmt(vDateIso)} (${daysC.text.trim()}d) • Rent ₹$proRent${extra > 0 ? ' + Extra ₹$extra' : ''} • $settleLabel';
+                      'Vacated ${_fmt(vDateIso)} (${_fmt(fromDateIso)}→${_fmt(vDateIso)}, ${daysC.text.trim()}d) • Rent ₹$proRent${extra > 0 ? ' + Extra ₹$extra' : ''} • $settleLabel';
                   _addLog(
                     'Settled & Vacated: ${t.name}',
                     '${room.name} (Bed ${t.bedIndex + 1}) • ${t.vacateNote}',
