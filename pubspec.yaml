@@ -1,24 +1,121 @@
-name: easyrent_tracker
-description: EasyRent Tracker - Property & Rent Management App
-publish_to: 'none'
-version: 1.1.0+2
+name: Build & Release EasyRent APK
 
-environment:
-  sdk: '>=3.0.0 <4.0.0'
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
 
-dependencies:
-  flutter:
-    sdk: flutter
-  cupertino_icons: ^1.0.8
-  shared_preferences: ^2.3.3
-  share_plus: ^10.1.2
-  local_auth: ^2.3.0
-  url_launcher: ^6.3.1
+permissions:
+  contents: write
 
-dev_dependencies:
-  flutter_test:
-    sdk: flutter
-  flutter_lints: ^5.0.0
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-flutter:
-  uses-material-design: true
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Read App Version
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          echo "APP_VERSION=$VERSION" >> $GITHUB_ENV
+          echo "Detected version: $VERSION"
+
+      - name: Generate Flutter Project & Configure Signing
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "ERROR: GitHub Secrets (KEYSTORE_PASSWORD, KEY_PASSWORD, KEY_ALIAS) not found."
+            exit 1
+          fi
+
+          cp lib/main.dart /tmp/main.dart
+          cp pubspec.yaml /tmp/pubspec.yaml
+          flutter create --project-name easyrent_tracker --org com.easyrent.tracker .
+          cp /tmp/main.dart lib/main.dart
+          cp /tmp/pubspec.yaml pubspec.yaml
+
+          sed -i 's/android:label="easyrent_tracker"/android:label="EasyRent Tracker"/g' android/app/src/main/AndroidManifest.xml
+
+          MAIN_ACT=$(find android/app/src/main -name "MainActivity.kt" -o -name "MainActivity.java" | head -n 1)
+          if [ -n "$MAIN_ACT" ]; then
+            sed -i 's/io.flutter.embedding.android.FlutterActivity/io.flutter.embedding.android.FlutterFragmentActivity/g' "$MAIN_ACT"
+            sed -i 's/FlutterActivity/FlutterFragmentActivity/g' "$MAIN_ACT"
+          fi
+
+          cp app_key.keystore android/app/app_key.keystore
+
+          python3 - << 'EOF'
+          from pathlib import Path
+
+          kts = Path("android/app/build.gradle.kts")
+          groovy = Path("android/app/build.gradle")
+
+          if kts.exists():
+              text = kts.read_text()
+              block = '''signingConfigs {
+                  create("release") {
+                      storeFile = file("app_key.keystore")
+                      storePassword = System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias = System.getenv("KEY_ALIAS")
+                      keyPassword = System.getenv("KEY_PASSWORD")
+                  }
+              }
+
+              buildTypes {'''
+              text = text.replace("buildTypes {", block, 1)
+              text = text.replace('signingConfigs.getByName("debug")', 'signingConfigs.getByName("release")')
+              kts.write_text(text)
+          elif groovy.exists():
+              text = groovy.read_text()
+              block = '''signingConfigs {
+                  release {
+                      storeFile file("app_key.keystore")
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASSWORD")
+                  }
+              }
+
+              buildTypes {'''
+              text = text.replace("buildTypes {", block, 1)
+              text = text.replace("signingConfigs.debug", "signingConfigs.release")
+              groovy.write_text(text)
+          EOF
+
+          flutter pub get
+
+      - name: Build Signed Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: flutter build apk --release
+
+      - name: Rename APK with Version
+        run: cp build/app/outputs/flutter-apk/app-release.apk EasyRent-Tracker-v${{ env.APP_VERSION }}.apk
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: EasyRent Tracker v${{ env.APP_VERSION }}
+          body: "Download EasyRent-Tracker-v${{ env.APP_VERSION }}.apk directly below and install on Android."
+          files: EasyRent-Tracker-v${{ env.APP_VERSION }}.apk
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
