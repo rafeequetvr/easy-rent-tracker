@@ -5,6 +5,7 @@ import '../models/tenant.dart';
 class RoomCard extends StatelessWidget {
   final RoomModel room;
   final List<Tenant> activeRoomTenants;
+  final List<Tenant> vacatedRoomTenants;
   final int Function(Tenant t) getRent;
   final int Function(Tenant t) getPaid;
   final int Function(Tenant t) getPrevDue;
@@ -12,11 +13,13 @@ class RoomCard extends StatelessWidget {
   final bool Function(Tenant t) isOverdue;
   final VoidCallback onEditRoom;
   final void Function(int bedIdx, Tenant? tenant) onTapBed;
+  final void Function(Tenant tenant) onTapVacated;
 
   const RoomCard({
     super.key,
     required this.room,
     required this.activeRoomTenants,
+    required this.vacatedRoomTenants,
     required this.getRent,
     required this.getPaid,
     required this.getPrevDue,
@@ -24,13 +27,20 @@ class RoomCard extends StatelessWidget {
     required this.isOverdue,
     required this.onEditRoom,
     required this.onTapBed,
+    required this.onTapVacated,
   });
+
+  String _shortDate(String iso) {
+    final p = iso.split('-');
+    return p.length == 3 ? '${p[2]}/${p[1]}' : iso;
+  }
 
   @override
   Widget build(BuildContext context) {
     const green = Color(0xFF15803D);
     const red = Color(0xFFDC2626);
     const blue = Color(0xFF2563EB);
+    const amber = Color(0xFFD97706);
 
     final occ = activeRoomTenants.length;
     final full = occ >= room.totalBeds;
@@ -43,7 +53,8 @@ class RoomCard extends StatelessWidget {
         : (vacant ? const Color(0xFF1D4ED8) : const Color(0xFFB45309));
     final label =
         full ? 'Fully occupied' : (vacant ? 'Vacant' : 'Partially occupied');
-    final hasCarry = activeRoomTenants.any((t) => getPrevDue(t) > 0);
+    final hasExtraLines = activeRoomTenants.any((t) =>
+        getPrevDue(t) > 0 || (t.autoVacate && t.vacateDate.isNotEmpty));
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -115,7 +126,7 @@ class RoomCard extends StatelessWidget {
               crossAxisCount: 2,
               mainAxisSpacing: 8,
               crossAxisSpacing: 8,
-              childAspectRatio: hasCarry ? 2.4 : 3.4,
+              childAspectRatio: hasExtraLines ? 2.15 : 3.4,
             ),
             itemBuilder: (_, bed) {
               final m = activeRoomTenants.where((x) => x.bedIndex == bed);
@@ -156,6 +167,7 @@ class RoomCard extends StatelessWidget {
               final curBal = getCurBal(t);
               final totalBal = prevBal + curBal;
               final color = totalBal == 0 ? green : (isOverdue(t) ? red : blue);
+              final hasSched = t.autoVacate && t.vacateDate.isNotEmpty;
               return InkWell(
                 onTap: () => onTapBed(bed, t),
                 borderRadius: BorderRadius.circular(10),
@@ -170,7 +182,9 @@ class RoomCard extends StatelessWidget {
                     border: Border.all(
                       color: prevBal > 0
                           ? red.withOpacity(0.5)
-                          : Colors.grey.shade300,
+                          : (hasSched
+                              ? amber.withOpacity(0.7)
+                              : Colors.grey.shade300),
                     ),
                   ),
                   child: Row(
@@ -208,6 +222,16 @@ class RoomCard extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ],
+                            if (hasSched)
+                              Text(
+                                'Leaves ${_shortDate(t.vacateDate)}',
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  color: amber,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
                           ],
                         ),
                       ),
@@ -226,6 +250,44 @@ class RoomCard extends StatelessWidget {
               );
             },
           ),
+          if (vacatedRoomTenants.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final vt in vacatedRoomTenants)
+                  InkWell(
+                    onTap: () => onTapVacated(vt),
+                    borderRadius: BorderRadius.circular(16),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.logout,
+                              size: 13, color: Colors.grey.shade700),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Vacated: ${vt.name}${vt.vacateDate.isNotEmpty ? ' (${_shortDate(vt.vacateDate)})' : ''}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey.shade700,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );
