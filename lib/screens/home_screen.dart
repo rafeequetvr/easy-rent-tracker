@@ -15,11 +15,12 @@ import '../widgets/expense_card.dart';
 import '../widgets/summary_chips.dart';
 import 'lock_screen.dart';
 
-const _appVersion = 'v1.3.1';
+const _appVersion = 'v1.4.0';
 const _blue = Color(0xFF2563EB);
 const _green = Color(0xFF15803D);
 const _red = Color(0xFFDC2626);
 const _amber = Color(0xFFD97706);
+const _purple = Color(0xFF7C3AED);
 const _months = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
@@ -51,6 +52,8 @@ class _PropertyHomeState extends State<PropertyHome>
   List<ExpenseItem> _expenses = [];
   List<LogEntry> _logs = [];
   Map<String, Map<String, dynamic>> _payments = {};
+  List> _partnerTxns = [];
+  String _partnerName = 'Partner';
   String _lastBackup = 'Never', _appPin = '1234', _tab = 'rooms';
   bool _lockEnabled = false, _isLocked = false, _darkMode = false;
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
@@ -84,6 +87,9 @@ class _PropertyHomeState extends State<PropertyHome>
 
   String get _mKey => _key(_month);
   String get _mName => '${_months[_month.month - 1]} ${_month.year}';
+  String get _pLabel =>
+      _partnerName.trim().isEmpty ? 'Partner' : _partnerName.trim();
+  String _whoLabel(String by) => by == 'partner' ? _pLabel : 'Me';
   String _id() => '${DateTime.now().microsecondsSinceEpoch}${_seq++}';
   void _msg(String t) {
     if (mounted) {
@@ -110,6 +116,57 @@ class _PropertyHomeState extends State<PropertyHome>
       ),
     );
     if (_logs.length > 500) _logs.removeRange(500, _logs.length);
+  }
+
+  void _recordPartnerTxn({
+    required String kind, // 'rent' | 'deposit' | 'handover'
+    required int amount,
+    required String monthKey,
+    String tenantId = '',
+    String note = '',
+  }) {
+    if (amount <= 0) return;
+    _partnerTxns.insert(0, {
+      'id': _id(),
+      'kind': kind,
+      'amount': amount,
+      'monthKey': monthKey,
+      'tenantId': tenantId,
+      'note': note,
+      'time': _nowStamp(),
+    });
+    if (_partnerTxns.length > 1000) {
+      _partnerTxns.removeRange(1000, _partnerTxns.length);
+    }
+  }
+
+  int _partnerCollectedInMonth(String k, {String? kind}) => _partnerTxns
+      .where((x) =>
+          x['monthKey'] == k &&
+          (kind == null
+              ? (x['kind'] == 'rent' || x['kind'] == 'deposit')
+              : x['kind'] == kind))
+      .fold(0, (a, x) => a + _i(x['amount'], 0));
+
+  int _partnerHandoverInMonth(String k) => _partnerTxns
+      .where((x) => x['monthKey'] == k && x['kind'] == 'handover')
+      .fold(0, (a, x) => a + _i(x['amount'], 0));
+
+  int _partnerExpensesInMonth(String k) => _expenses
+      .where((e) => e.monthKey == k && e.paidBy == 'partner')
+      .fold(0, (a, e) => a + e.amount);
+
+  int _partnerNetOverall() {
+    final totalCol = _partnerTxns
+        .where((x) => x['kind'] == 'rent' || x['kind'] == 'deposit')
+        .fold(0, (a, x) => a + _i(x['amount'], 0));
+    final totalHand = _partnerTxns
+        .where((x) => x['kind'] == 'handover')
+        .fold(0, (a, x) => a + _i(x['amount'], 0));
+    final totalExp = _expenses
+        .where((e) => e.paidBy == 'partner')
+        .fold(0, (a, e) => a + e.amount);
+    return totalCol - totalExp - totalHand;
   }
 
   int _paid(Tenant t, [String? k]) =>
@@ -248,12 +305,6 @@ class _PropertyHomeState extends State<PropertyHome>
   String _roomName(String id) =>
       _rooms.where((r) => r.id == id).map((r) => r.name).join();
 
-  /// Computes settlement figures when vacating on [vDate].
-  /// Because each monthly cycle runs from Due Day to next Due Day, if [vDate]
-  /// falls before [vMonth]'s due day (e.g. due day 22, vacating 10 Dec),
-  /// the prior month's cycle already ran up to [lastDue] (22 Nov) and the
-  /// ongoing cycle from [lastDue] to [vDate] (18 days) replaces [vMonth]'s
-  /// full rent instead of adding an unstarted full month on top.
   Map<String, dynamic> _vacateCalcFor(Tenant t, DateTime vDate,
       {DateTime? customFrom}) {
     final cleanV = DateTime(vDate.year, vDate.month, vDate.day);
@@ -262,9 +313,6 @@ class _PropertyHomeState extends State<PropertyHome>
     final dueInVMonth = _due(t, vMonth);
     final beforeDueInVMonth = cleanV.isBefore(dueInVMonth);
 
-    // Exclude the immediate previous month from full-month arrears when
-    // vacating before [vMonth]'s due day, because its cycle is the exact
-    // period [fromDate .. vDate] being pro-rated right now.
     final prevCutoffMonth = beforeDueInVMonth ? _key(fromDate) : vMonth;
     final prevDue = _prevDueRaw(t, prevCutoffMonth);
     final paidBefore = _paid(t, vMonth) +
@@ -394,14 +442,16 @@ class _PropertyHomeState extends State<PropertyHome>
 
   Map<String, dynamic> _backupMap() => {
         'app': 'EasyRent_Tracker',
-        'version': 5,
+        'version': 6,
         'appVersion': _appVersion,
+        'partnerName': _pLabel,
         'lastBackupTime': _lastBackup,
         'rooms': _rooms.map((r) => r.toJson()).toList(),
         'tenants': _tenants.map((t) => t.toJson()).toList(),
         'expenses': _expenses.map((e) => e.toJson()).toList(),
         'logs': _logs.map((l) => l.toJson()).toList(),
         'payments': _payments,
+        'partnerTxns': _partnerTxns,
       };
 
   Future<void> _saveData() async {
@@ -454,6 +504,10 @@ class _PropertyHomeState extends State<PropertyHome>
           };
         }
       });
+      final pTxns = (d['partnerTxns'] as List? ?? [])
+          .whereType()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
       for (final t in tenants.where((t) => t.joined.isEmpty)) {
         final ks = pay.entries
             .where((e) => e.value.containsKey(t.id))
@@ -467,6 +521,10 @@ class _PropertyHomeState extends State<PropertyHome>
       _expenses = expenses;
       _logs = logs;
       _payments = pay;
+      _partnerTxns = pTxns;
+      if (d['partnerName'] != null && '${d['partnerName']}'.trim().isNotEmpty) {
+        _partnerName = '${d['partnerName']}'.trim();
+      }
       if (d['lastBackupTime'] != null) _lastBackup = '${d['lastBackupTime']}';
       if (legacyLock) {
         _lockEnabled = d['lockEnabled'] == true;
@@ -499,6 +557,68 @@ class _PropertyHomeState extends State<PropertyHome>
           ),
         ),
       );
+
+  Widget _whoSelector(String current, void Function(String v) onChanged) {
+    Widget chip(String val, String label) {
+      final sel = current == val;
+      return Expanded(
+        child: InkWell(
+          onTap: () => onChanged(val),
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
+            decoration: BoxDecoration(
+              color: sel
+                  ? (val == 'partner'
+                      ? _purple.withOpacity(0.15)
+                      : _blue.withOpacity(0.15))
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: sel
+                    ? (val == 'partner' ? _purple : _blue)
+                    : Colors.grey.shade400,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  sel ? Icons.radio_button_checked : Icons.radio_button_off,
+                  size: 15,
+                  color: sel
+                      ? (val == 'partner' ? _purple : _blue)
+                      : Colors.grey.shade600,
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: sel ? FontWeight.bold : FontWeight.w500,
+                      color: sel
+                          ? (val == 'partner' ? _purple : _blue)
+                          : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        chip('me', 'Me'),
+        const SizedBox(width: 8),
+        chip('partner', _pLabel),
+      ],
+    );
+  }
 
   Widget _card(Widget child, {double r = 14, double mb = 10}) => Card(
         elevation: 0,
@@ -546,6 +666,217 @@ class _PropertyHomeState extends State<PropertyHome>
         ),
       ) ??
       false;
+
+  void _showPartnerDialog() {
+    final nameC = TextEditingController(text: _pLabel);
+    final handC = TextEditingController();
+    final noteC = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSt) {
+          final mRent = _partnerCollectedInMonth(_mKey, kind: 'rent');
+          final mDep = _partnerCollectedInMonth(_mKey, kind: 'deposit');
+          final mExp = _partnerExpensesInMonth(_mKey);
+          final mHand = _partnerHandoverInMonth(_mKey);
+          final mNet = mRent + mDep - mExp - mHand;
+          final allNet = _partnerNetOverall();
+          final recent = _partnerTxns.take(6).toList();
+
+          Widget statRow(String l, int v, {Color? c, bool bold = false}) =>
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(l,
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontWeight:
+                                bold ? FontWeight.bold : FontWeight.normal)),
+                    Text(
+                      v < 0 ? '-₹${-v}' : '₹$v',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: c,
+                          fontWeight:
+                              bold ? FontWeight.bold : FontWeight.w600),
+                    ),
+                  ],
+                ),
+              );
+
+          return AlertDialog(
+            title: Row(children: [
+              const Icon(Icons.handshake_outlined, color: _purple),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('Partner: $_pLabel',
+                    style: const TextStyle(fontSize: 17)),
+              ),
+            ]),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Expanded(
+                        child: TextField(
+                          controller: nameC,
+                          decoration: const InputDecoration(
+                            labelText: 'Partner Name',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.tonal(
+                        onPressed: () {
+                          final nm = nameC.text.trim();
+                          setSt(() {
+                            _partnerName = nm.isEmpty ? 'Partner' : nm;
+                          });
+                          _saveData();
+                          _msg('Partner name saved: $_pLabel');
+                        },
+                        child: const Text('Save'),
+                      ),
+                    ]),
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: _purple.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: _purple.withOpacity(0.3)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('$_mName Summary ($_pLabel)',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 12.5)),
+                          const SizedBox(height: 4),
+                          statRow('Rent Collected', mRent, c: _green),
+                          statRow('Deposit Collected', mDep, c: Colors.teal),
+                          statRow('Expenses Paid', mExp, c: _red),
+                          if (mHand > 0)
+                            statRow('Handed Over to Me', mHand, c: _blue),
+                          const Divider(height: 12),
+                          statRow('$_mName Balance with $_pLabel', mNet,
+                              c: mNet >= 0 ? _purple : _red, bold: true),
+                          statRow('Overall Balance with $_pLabel', allNet,
+                              c: allNet >= 0 ? _purple : _red, bold: true),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('Record Handover (Partner → Me):',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 12)),
+                    const SizedBox(height: 6),
+                    Row(children: [
+                      Expanded(
+                        child: TextField(
+                          controller: handC,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Amount (₹)',
+                            prefixText: '₹ ',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: TextField(
+                          controller: noteC,
+                          decoration: const InputDecoration(
+                            labelText: 'Note (Cash/UPI)',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ]),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style:
+                            FilledButton.styleFrom(backgroundColor: _purple),
+                        icon: const Icon(Icons.check_circle_outline, size: 17),
+                        label: const Text('Record Handover'),
+                        onPressed: () {
+                          final amt = _i(handC.text.trim(), 0);
+                          if (amt <= 0) {
+                            _msg('Enter handover amount');
+                            return;
+                          }
+                          final nt = noteC.text.trim();
+                          _recordPartnerTxn(
+                            kind: 'handover',
+                            amount: amt,
+                            monthKey: _mKey,
+                            note: nt,
+                          );
+                          _addLog(
+                            'Partner Handover: ₹$amt',
+                            'From $_pLabel${nt.isNotEmpty ? ' ($nt)' : ''} • $_mName',
+                            'rent',
+                          );
+                          handC.clear();
+                          noteC.clear();
+                          _saveData();
+                          setSt(() {});
+                          _msg('Recorded ₹$amt received from $_pLabel.');
+                        },
+                      ),
+                    ),
+                    if (recent.isNotEmpty) ...[
+                      const Divider(height: 18),
+                      Text('Recent $_pLabel Transactions:',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 11.5)),
+                      const SizedBox(height: 4),
+                      for (final x in recent)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            '• ${x['kind'] == 'handover' ? 'Handover' : (x['kind'] == 'deposit' ? 'Deposit' : 'Rent')}: ₹${x['amount']}${_s(x['note']).isNotEmpty ? ' (${x['note']})' : ''} • ${x['time']}',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  Share.share(
+                      'EasyRent Partner Summary ($_pLabel - $_mName)\nRent Collected: ₹$mRent\nDeposit Collected: ₹$mDep\nExpenses Paid: ₹$mExp\nHanded Over: ₹$mHand\n$_mName Net Balance: ₹$mNet\nOverall Balance: ₹$allNet');
+                },
+                child: const Text('Share'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 
   void _showLockDialog() {
     final pinC = TextEditingController(text: _appPin);
@@ -616,7 +947,8 @@ class _PropertyHomeState extends State<PropertyHome>
   Future<void> _deleteExpense(ExpenseItem e) async {
     if (!await _confirm('Delete expense?', '${e.title} • ₹${e.amount}')) return;
     _expenses.removeWhere((x) => x.id == e.id);
-    _addLog('Expense Deleted: ${e.title}', '₹${e.amount} (${e.category})', 'info');
+    _addLog('Expense Deleted: ${e.title}',
+        '₹${e.amount} (${e.category}) • Paid by ${_whoLabel(e.paidBy)}', 'info');
     _saveData();
   }
 
@@ -634,6 +966,7 @@ class _PropertyHomeState extends State<PropertyHome>
     var cat = exp == null
         ? 'Electricity'
         : (cats.contains(exp.category) ? exp.category : 'Other');
+    var paidBy = exp?.paidBy ?? 'me';
 
     showDialog(
       context: context,
@@ -641,42 +974,52 @@ class _PropertyHomeState extends State<PropertyHome>
         builder: (ctx, setSt) => AlertDialog(
           title: Text(exp == null ? 'Add Expense' : 'Edit Expense'),
           content: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              DropdownButtonFormField<String>(
-                value: cat,
-                decoration: const InputDecoration(
-                    labelText: 'Category',
-                    border: OutlineInputBorder(),
-                    isDense: true),
-                items: [
-                  for (final c in cats)
-                    DropdownMenuItem(value: c, child: Text(c))
-                ],
-                onChanged: (v) => setSt(() => cat = v ?? 'Other'),
-              ),
-              const SizedBox(height: 10),
-              _tf(titleC, 'Description / Note'),
-              _tf(amtC, 'Amount (₹)', digits: true, prefix: '₹ '),
-              InkWell(
-                onTap: () async {
-                  final p = await showDatePicker(
-                      context: ctx,
-                      initialDate: date,
-                      firstDate: DateTime(2020),
-                      lastDate: DateTime(2035));
-                  if (p != null) setSt(() => date = p);
-                },
-                child: InputDecorator(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Paid By:',
+                    style:
+                        TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                _whoSelector(paidBy, (v) => setSt(() => paidBy = v)),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: cat,
                   decoration: const InputDecoration(
-                    labelText: 'Date',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    suffixIcon: Icon(Icons.calendar_today_outlined, size: 18),
-                  ),
-                  child: Text(_fmt(_iso(date))),
+                      labelText: 'Category',
+                      border: OutlineInputBorder(),
+                      isDense: true),
+                  items: [
+                    for (final c in cats)
+                      DropdownMenuItem(value: c, child: Text(c))
+                  ],
+                  onChanged: (v) => setSt(() => cat = v ?? 'Other'),
                 ),
-              ),
-            ]),
+                const SizedBox(height: 10),
+                _tf(titleC, 'Description / Note'),
+                _tf(amtC, 'Amount (₹)', digits: true, prefix: '₹ '),
+                InkWell(
+                  onTap: () async {
+                    final p = await showDatePicker(
+                        context: ctx,
+                        initialDate: date,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2035));
+                    if (p != null) setSt(() => date = p);
+                  },
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: 'Date',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                      suffixIcon: Icon(Icons.calendar_today_outlined, size: 18),
+                    ),
+                    child: Text(_fmt(_iso(date))),
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             if (exp != null)
@@ -712,12 +1055,13 @@ class _PropertyHomeState extends State<PropertyHome>
                 e.amount = amt;
                 e.date = _iso(date);
                 e.monthKey = _key(date);
+                e.paidBy = paidBy;
                 if (exp == null) _expenses.add(e);
                 _addLog(
                   exp == null
                       ? 'Expense Added: $title'
                       : 'Expense Edited: $title',
-                  '₹$amt • $cat • ${_key(date)}',
+                  '₹$amt • $cat • Paid by ${_whoLabel(paidBy)} • ${_key(date)}',
                   'expense',
                 );
                 _saveData();
@@ -832,67 +1176,97 @@ class _PropertyHomeState extends State<PropertyHome>
         dueC = TextEditingController(text: '${t?.dueDay ?? 5}'),
         depTC = TextEditingController(text: '${t?.depositAmount ?? 2000}'),
         depPC = TextEditingController(text: '${t?.depositPaid ?? 2000}');
+    var depCollectedBy = 'me';
     showDialog(
       context: context,
-      builder: (_) => AlertDialog(
-        title: Text(
-            t == null ? 'Assign Bed ${bed + 1} (${room.name})' : 'Edit Tenant'),
-        content: SingleChildScrollView(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            _tf(nameC, 'Tenant Name'),
-            _tf(phoneC, 'Phone Number', digits: true),
-            _tf(rentC, 'Monthly Rent (₹)', digits: true),
-            _tf(dueC, 'Rent Due Day (1-31)', digits: true),
-            _tf(depTC, 'Total Deposit Agreed (₹)', digits: true),
-            _tf(depPC, 'Deposit Paid (₹)', digits: true),
-          ]),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () {
-              if (nameC.text.trim().isEmpty) {
-                _msg('Enter tenant name');
-                return;
-              }
-              final n = t ??
-                  Tenant(
-                    id: _id(),
-                    roomId: room.id,
-                    bedIndex: bed,
-                    name: '',
-                    phone: '',
-                    monthlyRent: 0,
-                    dueDay: 5,
-                    depositAmount: 2000,
-                    depositPaid: 2000,
-                    joined: _mKey,
-                  );
-              n.name = nameC.text.trim();
-              n.phone = phoneC.text.trim();
-              n.monthlyRent = _i(rentC.text, room.defaultRent);
-              n.dueDay = _i(dueC.text, 5).clamp(1, 31);
-              n.depositAmount = _i(depTC.text, 0);
-              n.depositPaid = _i(depPC.text, 0);
-              final snap = _payments[_mKey]?[n.id];
-              if (t != null && snap is Map) snap['rent'] = n.monthlyRent;
-              if (t == null) _tenants.add(n);
-              _addLog(
-                t == null
-                    ? 'New Tenant Joined: ${n.name}'
-                    : 'Tenant Edited: ${n.name}',
-                t == null ? '${room.name} (Bed ${bed + 1})' : room.name,
-                t == null ? 'deposit' : 'info',
-                tenantId: n.id,
-              );
-              _saveData();
-              Navigator.pop(context);
-            },
-            child: const Text('Save'),
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSt) => AlertDialog(
+          title: Text(t == null
+              ? 'Assign Bed ${bed + 1} (${room.name})'
+              : 'Edit Tenant'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _tf(nameC, 'Tenant Name'),
+                _tf(phoneC, 'Phone Number', digits: true),
+                _tf(rentC, 'Monthly Rent (₹)', digits: true),
+                _tf(dueC, 'Rent Due Day (1-31)', digits: true),
+                _tf(depTC, 'Total Deposit Agreed (₹)', digits: true),
+                _tf(depPC, 'Deposit Paid (₹)', digits: true),
+                if (t == null) ...[
+                  const SizedBox(height: 2),
+                  const Text('Deposit Collected By:',
+                      style:
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  _whoSelector(depCollectedBy,
+                      (v) => setSt(() => depCollectedBy = v)),
+                ],
+              ],
+            ),
           ),
-        ],
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                if (nameC.text.trim().isEmpty) {
+                  _msg('Enter tenant name');
+                  return;
+                }
+                final n = t ??
+                    Tenant(
+                      id: _id(),
+                      roomId: room.id,
+                      bedIndex: bed,
+                      name: '',
+                      phone: '',
+                      monthlyRent: 0,
+                      dueDay: 5,
+                      depositAmount: 2000,
+                      depositPaid: 2000,
+                      joined: _mKey,
+                    );
+                n.name = nameC.text.trim();
+                n.phone = phoneC.text.trim();
+                n.monthlyRent = _i(rentC.text, room.defaultRent);
+                n.dueDay = _i(dueC.text, 5).clamp(1, 31);
+                n.depositAmount = _i(depTC.text, 0);
+                n.depositPaid = _i(depPC.text, 0);
+                final snap = _payments[_mKey]?[n.id];
+                if (t != null && snap is Map) snap['rent'] = n.monthlyRent;
+                if (t == null) {
+                  _tenants.add(n);
+                  if (depCollectedBy == 'partner' && n.depositPaid > 0) {
+                    _recordPartnerTxn(
+                      kind: 'deposit',
+                      amount: n.depositPaid,
+                      monthKey: _mKey,
+                      tenantId: n.id,
+                      note: '${n.name} (${room.name})',
+                    );
+                  }
+                }
+                _addLog(
+                  t == null
+                      ? 'New Tenant Joined: ${n.name}'
+                      : 'Tenant Edited: ${n.name}',
+                  t == null
+                      ? '${room.name} (Bed ${bed + 1})${n.depositPaid > 0 ? ' • Dep ₹${n.depositPaid} (${_whoLabel(depCollectedBy)})' : ''}'
+                      : room.name,
+                  t == null ? 'deposit' : 'info',
+                  tenantId: n.id,
+                );
+                _saveData();
+                Navigator.pop(ctx);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1088,6 +1462,7 @@ class _PropertyHomeState extends State<PropertyHome>
     final extraC = TextEditingController(text: '0');
     var autoAdjustDep = t.depositPaid > 0 ? t.autoSettleDeposit : false;
     var markBalancePaid = true;
+    var finalCollectedBy = 'me';
 
     String buildReceipt({
       required String fromDateIso,
@@ -1327,7 +1702,7 @@ class _PropertyHomeState extends State<PropertyHome>
                           style: const TextStyle(fontSize: 12.5),
                         ),
                       ),
-                    if (!isFuture && netSettle < 0)
+                    if (!isFuture && netSettle < 0) ...[
                       CheckboxListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
@@ -1340,6 +1715,12 @@ class _PropertyHomeState extends State<PropertyHome>
                           style: const TextStyle(fontSize: 12.5),
                         ),
                       ),
+                      if (markBalancePaid) ...[
+                        _whoSelector(finalCollectedBy,
+                            (v) => setSt(() => finalCollectedBy = v)),
+                        const SizedBox(height: 6),
+                      ],
+                    ],
                     const SizedBox(height: 6),
                     Container(
                       width: double.infinity,
@@ -1443,25 +1824,35 @@ class _PropertyHomeState extends State<PropertyHome>
                 onPressed: () {
                   if (beforeDue) _setRent(t, 0, _key(fromDate));
                   _setRent(t, totalMonthCharge, vMonth);
-                  var paidAdd = 0;
+                  var cashCollected = 0;
                   if (autoAdjustDep && t.depositPaid > 0) {
                     final needed = remBeforeDep.clamp(0, 9999999);
                     final fromDep = needed.clamp(0, t.depositPaid);
                     final extraCash = needed - fromDep;
-                    paidAdd = fromDep + (markBalancePaid ? extraCash : 0);
+                    cashCollected = markBalancePaid ? extraCash : 0;
+                    final paidAdd = fromDep + cashCollected;
                     if (paidAdd > 0) {
                       _setPaid(t, _paid(t, vMonth) + paidAdd, vMonth);
                     }
                     t.depositPaid = 0;
                   } else if (markBalancePaid && remBeforeDep > 0) {
-                    paidAdd = remBeforeDep;
-                    _setPaid(t, _paid(t, vMonth) + paidAdd, vMonth);
+                    cashCollected = remBeforeDep;
+                    _setPaid(t, _paid(t, vMonth) + cashCollected, vMonth);
+                  }
+                  if (cashCollected > 0 && finalCollectedBy == 'partner') {
+                    _recordPartnerTxn(
+                      kind: 'rent',
+                      amount: cashCollected,
+                      monthKey: vMonth,
+                      tenantId: t.id,
+                      note: '${t.name} (${room.name}) Final Settlement',
+                    );
                   }
                   final settleLabel = netSettle > 0
                       ? 'Refund ₹$netSettle'
                       : (netSettle < 0
                           ? (markBalancePaid
-                              ? 'Collected ₹${-netSettle}'
+                              ? 'Collected ₹${-netSettle} (${_whoLabel(finalCollectedBy)})'
                               : 'Pending Due ₹${-netSettle}')
                           : 'Settled ₹0');
                   t.lastMonth = vMonth;
@@ -1581,290 +1972,339 @@ class _PropertyHomeState extends State<PropertyHome>
         depBal = (t.depositAmount - t.depositPaid).clamp(0, t.depositAmount);
     final rentC = TextEditingController(), depC = TextEditingController();
     final logs = _logs.where((l) => l.tenantId == t.id).take(8).toList();
+    var collectedBy = 'me';
     void close() => Navigator.pop(context);
 
     showDialog(
       context: context,
-      builder: (_) => AlertDialog(
-        title: Row(children: [
-          Expanded(
-              child: Text('${t.name} (${room.name})',
-                  style: const TextStyle(
-                      fontSize: 17, fontWeight: FontWeight.bold))),
-          IconButton(
-              icon: const Icon(Icons.edit_outlined, size: 20),
-              onPressed: () {
-                close();
-                _showTenantForm(room, bed, t);
-              }),
-          IconButton(
-            tooltip: 'Vacate & Settlement',
-            icon: const Icon(Icons.person_remove_outlined,
-                color: Colors.red, size: 20),
-            onPressed: () =>
-                _showSettlementDialog(room, t, onCompleted: close),
-          ),
-        ]),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (t.autoVacate && t.vacateDate.isNotEmpty) ...[
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSt) => AlertDialog(
+          title: Row(children: [
+            Expanded(
+                child: Text('${t.name} (${room.name})',
+                    style: const TextStyle(
+                        fontSize: 17, fontWeight: FontWeight.bold))),
+            IconButton(
+                icon: const Icon(Icons.edit_outlined, size: 20),
+                onPressed: () {
+                  close();
+                  _showTenantForm(room, bed, t);
+                }),
+            IconButton(
+              tooltip: 'Vacate & Settlement',
+              icon: const Icon(Icons.person_remove_outlined,
+                  color: Colors.red, size: 20),
+              onPressed: () =>
+                  _showSettlementDialog(room, t, onCompleted: close),
+            ),
+          ]),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (t.autoVacate && t.vacateDate.isNotEmpty) ...[
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: _amber.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: _amber.withOpacity(0.5)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.event_available,
+                              size: 16, color: _amber),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Auto-Vacate: ${_fmt(t.vacateDate)}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: _amber,
+                              ),
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () {
+                              t.autoVacate = false;
+                              t.vacateDate = '';
+                              _addLog('Auto-Vacate Cancelled: ${t.name}',
+                                  room.name, 'info',
+                                  tenantId: t.id);
+                              _saveData();
+                              close();
+                              _msg('Scheduled auto-vacate cancelled.');
+                            },
+                            child: const Text(
+                              'Cancel',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: _red,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   Container(
                     width: double.infinity,
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 8),
+                    padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: _amber.withOpacity(0.12),
+                      color: Colors.grey.withOpacity(0.15),
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: _amber.withOpacity(0.5)),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(Icons.event_available,
-                            size: 16, color: _amber),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            'Auto-Vacate: ${_fmt(t.vacateDate)}',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: _amber,
-                            ),
-                          ),
-                        ),
-                        InkWell(
-                          onTap: () {
-                            t.autoVacate = false;
-                            t.vacateDate = '';
-                            _addLog('Auto-Vacate Cancelled: ${t.name}',
-                                room.name, 'info',
-                                tenantId: t.id);
-                            _saveData();
-                            close();
-                            _msg('Scheduled auto-vacate cancelled.');
-                          },
-                          child: const Text(
-                            'Cancel',
+                        if (prevRaw > 0) ...[
+                          Text(
+                            'Prev Balance (Carry Forward): ₹$prevRaw${prevRem != prevRaw ? ' • Rem: ₹$prevRem' : ''}',
                             style: TextStyle(
-                              fontSize: 12,
-                              color: _red,
                               fontWeight: FontWeight.bold,
+                              color: prevRem > 0 ? _red : _green,
                             ),
                           ),
+                          const SizedBox(height: 2),
+                        ],
+                        Text(
+                            'Current Rent ($_mName): ₹$rent • Due Day: ${t.dueDay}'),
+                        Text(
+                          'Paid ($_mName): ₹$paid • Current Bal: ₹$curRem',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: curRem == 0
+                                ? _green
+                                : (_overdue(t, _mKey) ? _red : _blue),
+                          ),
+                        ),
+                        if (prevRaw > 0)
+                          Text(
+                            'Total Due Now: ₹$totalDue',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: totalDue == 0 ? _green : _red,
+                            ),
+                          ),
+                        const Divider(),
+                        Text(
+                          'Deposit Held: ₹${t.depositPaid} / ₹${t.depositAmount} ${depBal > 0 ? "(Due: ₹$depBal)" : "✓"}',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w600, color: Colors.teal),
                         ),
                       ],
                     ),
                   ),
-                ],
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.withOpacity(0.15),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (prevRaw > 0) ...[
-                        Text(
-                          'Prev Balance (Carry Forward): ₹$prevRaw${prevRem != prevRaw ? ' • Rem: ₹$prevRem' : ''}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: prevRem > 0 ? _red : _green,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                      ],
-                      Text(
-                          'Current Rent ($_mName): ₹$rent • Due Day: ${t.dueDay}'),
-                      Text(
-                        'Paid ($_mName): ₹$paid • Current Bal: ₹$curRem',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: curRem == 0
-                              ? _green
-                              : (_overdue(t, _mKey) ? _red : _blue),
-                        ),
-                      ),
-                      if (prevRaw > 0)
-                        Text(
-                          'Total Due Now: ₹$totalDue',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: totalDue == 0 ? _green : _red,
-                          ),
-                        ),
-                      const Divider(),
-                      Text(
-                        'Deposit Held: ₹${t.depositPaid} / ₹${t.depositAmount} ${depBal > 0 ? "(Due: ₹$depBal)" : "✓"}',
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w600, color: Colors.teal),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.calculate_outlined, size: 16),
-                      label: const Text('30-Day Calc',
-                          style: TextStyle(fontSize: 12)),
-                      onPressed: () => _showProRataDialog(room, t, close),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: FilledButton.tonalIcon(
-                      icon: const Icon(Icons.exit_to_app,
-                          size: 16, color: _red),
-                      label: const Text('Vacate & Settle',
-                          style: TextStyle(fontSize: 12, color: _red)),
-                      onPressed: () =>
-                          _showSettlementDialog(room, t, onCompleted: close),
-                    ),
-                  ),
-                ]),
-                if (t.phone.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Row(children: [
                     Expanded(
                       child: OutlinedButton.icon(
-                        icon: const Icon(Icons.call, size: 18),
-                        label: const Text('Call'),
-                        onPressed: () => launchUrl(Uri.parse('tel:${t.phone}')),
+                        icon: const Icon(Icons.calculate_outlined, size: 16),
+                        label: const Text('30-Day Calc',
+                            style: TextStyle(fontSize: 12)),
+                        onPressed: () => _showProRataDialog(room, t, close),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     Expanded(
-                      child: FilledButton.icon(
-                        icon: const Icon(Icons.chat, size: 18),
-                        label: const Text('WhatsApp'),
-                        style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF25D366)),
-                        onPressed: () {
-                          final phone =
-                              t.phone.replaceAll(RegExp(r'[^0-9]'), '');
-                          final body = prevRem > 0
-                              ? 'Hello ${t.name}, your rent details for $_mName:\nPrev Balance: ₹$prevRem\nCurrent Rent: ₹$curRem\nTotal Due: ₹$totalDue\nPlease pay at the earliest. Thank you.'
-                              : 'Hello ${t.name}, regarding your rent for $_mName (Balance: ₹$curRem).';
-                          final msg = Uri.encodeComponent(body);
-                          launchUrl(
-                            Uri.parse('https://wa.me/91$phone?text=$msg'),
-                            mode: LaunchMode.externalApplication,
-                          );
-                        },
+                      child: FilledButton.tonalIcon(
+                        icon: const Icon(Icons.exit_to_app,
+                            size: 16, color: _red),
+                        label: const Text('Vacate & Settle',
+                            style: TextStyle(fontSize: 12, color: _red)),
+                        onPressed: () =>
+                            _showSettlementDialog(room, t, onCompleted: close),
                       ),
                     ),
                   ]),
-                ],
-                const SizedBox(height: 12),
-                Row(children: [
-                  Expanded(child: _tf(rentC, 'Add Rent (₹)', digits: true)),
-                  const SizedBox(width: 6),
-                  FilledButton(
-                    onPressed: () {
-                      final add = _i(rentC.text, 0);
-                      if (add > 0) {
-                        _setPaid(t, (paid + add).clamp(0, 9999999));
-                        _addLog('Rent Received: +₹$add',
-                            '${t.name} (${room.name}) • $_mName', 'rent',
-                            tenantId: t.id);
-                        _saveData();
-                      }
-                      close();
-                    },
-                    child: const Text('Add'),
-                  ),
-                  const SizedBox(width: 4),
-                  OutlinedButton(
-                    onPressed: () {
-                      final fullPay = prevRaw + rent;
-                      _setPaid(t, fullPay);
-                      _addLog('Full Rent Paid: ₹$fullPay',
-                          '${t.name} (${room.name}) • $_mName', 'rent',
-                          tenantId: t.id);
-                      _saveData();
-                      close();
-                    },
-                    child: const Text('Full'),
-                  ),
-                ]),
-                Row(children: [
-                  Expanded(child: _tf(depC, 'Add Deposit (₹)', digits: true)),
-                  const SizedBox(width: 6),
-                  FilledButton.tonal(
-                    onPressed: () {
-                      final add = _i(depC.text, 0);
-                      if (add > 0) {
-                        t.depositPaid =
-                            (t.depositPaid + add).clamp(0, 999999);
-                        _addLog('Deposit Received: +₹$add',
-                            '${t.name} (${room.name})', 'deposit',
-                            tenantId: t.id);
-                        _saveData();
-                      }
-                      close();
-                    },
-                    child: const Text('Add Dep'),
-                  ),
-                ]),
-                if (logs.isNotEmpty) ...[
-                  const Divider(height: 22),
-                  const Text('Recent Activity / Payment History:',
+                  if (t.phone.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.call, size: 18),
+                          label: const Text('Call'),
+                          onPressed: () =>
+                              launchUrl(Uri.parse('tel:${t.phone}')),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          icon: const Icon(Icons.chat, size: 18),
+                          label: const Text('WhatsApp'),
+                          style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF25D366)),
+                          onPressed: () {
+                            final phone =
+                                t.phone.replaceAll(RegExp(r'[^0-9]'), '');
+                            final body = prevRem > 0
+                                ? 'Hello ${t.name}, your rent details for $_mName:\nPrev Balance: ₹$prevRem\nCurrent Rent: ₹$curRem\nTotal Due: ₹$totalDue\nPlease pay at the earliest. Thank you.'
+                                : 'Hello ${t.name}, regarding your rent for $_mName (Balance: ₹$curRem).';
+                            final msg = Uri.encodeComponent(body);
+                            launchUrl(
+                              Uri.parse('https://wa.me/91$phone?text=$msg'),
+                              mode: LaunchMode.externalApplication,
+                            );
+                          },
+                        ),
+                      ),
+                    ]),
+                  ],
+                  const SizedBox(height: 10),
+                  const Text('Collected By:',
                       style:
-                          TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                  const SizedBox(height: 6),
-                  for (final l in logs)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(children: [
-                        Icon(
-                          l.type == 'rent'
-                              ? Icons.check_circle_outline
-                              : Icons.history,
-                          size: 14,
-                          color: _green,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text('${l.title} • ${l.time}',
-                              style: const TextStyle(fontSize: 11)),
-                        ),
-                      ]),
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  _whoSelector(
+                      collectedBy, (v) => setSt(() => collectedBy = v)),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(child: _tf(rentC, 'Add Rent (₹)', digits: true)),
+                    const SizedBox(width: 6),
+                    FilledButton(
+                      onPressed: () {
+                        final add = _i(rentC.text, 0);
+                        if (add > 0) {
+                          _setPaid(t, (paid + add).clamp(0, 9999999));
+                          if (collectedBy == 'partner') {
+                            _recordPartnerTxn(
+                              kind: 'rent',
+                              amount: add,
+                              monthKey: _mKey,
+                              tenantId: t.id,
+                              note: '${t.name} (${room.name})',
+                            );
+                          }
+                          _addLog(
+                              'Rent Received: +₹$add',
+                              '${t.name} (${room.name}) • By ${_whoLabel(collectedBy)} • $_mName',
+                              'rent',
+                              tenantId: t.id);
+                          _saveData();
+                        }
+                        close();
+                      },
+                      child: const Text('Add'),
                     ),
+                    const SizedBox(width: 4),
+                    OutlinedButton(
+                      onPressed: () {
+                        final fullPay = prevRaw + rent;
+                        final diff = (fullPay - paid).clamp(0, 9999999);
+                        _setPaid(t, fullPay);
+                        if (diff > 0 && collectedBy == 'partner') {
+                          _recordPartnerTxn(
+                            kind: 'rent',
+                            amount: diff,
+                            monthKey: _mKey,
+                            tenantId: t.id,
+                            note: '${t.name} (${room.name})',
+                          );
+                        }
+                        _addLog(
+                            'Full Rent Paid: ₹$fullPay',
+                            '${t.name} (${room.name}) • By ${_whoLabel(collectedBy)} • $_mName',
+                            'rent',
+                            tenantId: t.id);
+                        _saveData();
+                        close();
+                      },
+                      child: const Text('Full'),
+                    ),
+                  ]),
+                  Row(children: [
+                    Expanded(child: _tf(depC, 'Add Deposit (₹)', digits: true)),
+                    const SizedBox(width: 6),
+                    FilledButton.tonal(
+                      onPressed: () {
+                        final add = _i(depC.text, 0);
+                        if (add > 0) {
+                          t.depositPaid =
+                              (t.depositPaid + add).clamp(0, 999999);
+                          if (collectedBy == 'partner') {
+                            _recordPartnerTxn(
+                              kind: 'deposit',
+                              amount: add,
+                              monthKey: _mKey,
+                              tenantId: t.id,
+                              note: '${t.name} (${room.name})',
+                            );
+                          }
+                          _addLog(
+                              'Deposit Received: +₹$add',
+                              '${t.name} (${room.name}) • By ${_whoLabel(collectedBy)}',
+                              'deposit',
+                              tenantId: t.id);
+                          _saveData();
+                        }
+                        close();
+                      },
+                      child: const Text('Add Dep'),
+                    ),
+                  ]),
+                  if (logs.isNotEmpty) ...[
+                    const Divider(height: 22),
+                    const Text('Recent Activity / Payment History:',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 12)),
+                    const SizedBox(height: 6),
+                    for (final l in logs)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(children: [
+                          Icon(
+                            l.type == 'rent'
+                                ? Icons.check_circle_outline
+                                : Icons.history,
+                            size: 14,
+                            color: _green,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text('${l.title} • ${l.time}',
+                                style: const TextStyle(fontSize: 11)),
+                          ),
+                        ]),
+                      ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
+          actions: [
+            if (paid > 0)
+              TextButton(
+                onPressed: () async {
+                  if (!await _confirm('Reset rent?',
+                      'Paid amount for $_mName will become ₹0.')) {
+                    return;
+                  }
+                  _setPaid(t, 0);
+                  _partnerTxns.removeWhere((x) =>
+                      x['tenantId'] == t.id &&
+                      x['monthKey'] == _mKey &&
+                      x['kind'] == 'rent');
+                  _addLog('Rent Reset to ₹0',
+                      '${t.name} (${room.name}) • $_mName', 'info',
+                      tenantId: t.id);
+                  _saveData();
+                  if (mounted) close();
+                },
+                child: const Text('Reset Rent',
+                    style: TextStyle(color: Colors.red)),
+              ),
+            TextButton(onPressed: close, child: const Text('Close')),
+          ],
         ),
-        actions: [
-          if (paid > 0)
-            TextButton(
-              onPressed: () async {
-                if (!await _confirm('Reset rent?',
-                    'Paid amount for $_mName will become ₹0.')) {
-                  return;
-                }
-                _setPaid(t, 0);
-                _addLog('Rent Reset to ₹0',
-                    '${t.name} (${room.name}) • $_mName', 'info',
-                    tenantId: t.id);
-                _saveData();
-                if (mounted) close();
-              },
-              child:
-                  const Text('Reset Rent', style: TextStyle(color: Colors.red)),
-            ),
-          TextButton(onPressed: close, child: const Text('Close')),
-        ],
       ),
     );
   }
@@ -1903,6 +2343,20 @@ class _PropertyHomeState extends State<PropertyHome>
       ..writeln('Expenses: ₹${s.expenses} | Net Profit: ₹${s.net}')
       ..writeln(
           'Deposits held: ₹${s.depHeld} | Deposit pending: ₹${s.depPending}');
+
+    final pRent = _partnerCollectedInMonth(_mKey, kind: 'rent');
+    final pDep = _partnerCollectedInMonth(_mKey, kind: 'deposit');
+    final pExp = _partnerExpensesInMonth(_mKey);
+    final pHand = _partnerHandoverInMonth(_mKey);
+    if (pRent + pDep + pExp + pHand > 0 || _partnerNetOverall() != 0) {
+      final pNet = pRent + pDep - pExp - pHand;
+      b.writeln('\n=== PARTNER SUMMARY ($_pLabel) ===');
+      b.writeln(
+          ' • Collected: ₹${pRent + pDep} (Rent ₹$pRent | Dep ₹$pDep)');
+      b.writeln(' • Expenses Paid: ₹$pExp | Handed Over: ₹$pHand');
+      b.writeln(
+          ' • $_mName Balance: ₹$pNet | Overall Balance: ₹${_partnerNetOverall()}');
+    }
 
     if (s.overdueList.isNotEmpty) {
       b.writeln('\n=== OVERDUE ===');
@@ -1965,12 +2419,18 @@ class _PropertyHomeState extends State<PropertyHome>
 
   Future<void> _shareCsv() async {
     final rows = [
-      'Room,Bed,Tenant,Phone,PrevDue,CurrentRent,Paid,PrevBal,CurrentBal,TotalDue,Status,VacateDate'
+      'Room,Bed,Tenant,Phone,PrevDue,CurrentRent,Paid,PartnerCollected,PrevBal,CurrentBal,TotalDue,Status,VacateDate'
     ];
     for (final t in _tenants.where((t) => t.activeIn(_mKey))) {
       final prevRaw = _prevDueRaw(t),
           r = _rent(t),
           p = _paid(t),
+          pCol = _partnerTxns
+              .where((x) =>
+                  x['tenantId'] == t.id &&
+                  x['monthKey'] == _mKey &&
+                  x['kind'] == 'rent')
+              .fold(0, (a, x) => a + _i(x['amount'], 0)),
           prevRem = _prevDueRemaining(t),
           curRem = _curRentRemaining(t),
           tot = prevRem + curRem,
@@ -1980,7 +2440,7 @@ class _PropertyHomeState extends State<PropertyHome>
                   ? 'Paid'
                   : (_overdue(t, _mKey) ? 'Overdue' : 'Pending'));
       rows.add(
-          '${_csv(_roomName(t.roomId))},${t.bedIndex + 1},${_csv(t.name)},${_csv(t.phone)},$prevRaw,$r,$p,$prevRem,$curRem,$tot,$status,${_csv(t.vacateDate)}');
+          '${_csv(_roomName(t.roomId))},${t.bedIndex + 1},${_csv(t.name)},${_csv(t.phone)},$prevRaw,$r,$p,$pCol,$prevRem,$curRem,$tot,$status,${_csv(t.vacateDate)}');
     }
     try {
       final f = StorageService.writeTempFile(
@@ -2069,7 +2529,7 @@ class _PropertyHomeState extends State<PropertyHome>
                         color: Colors.blue.shade50,
                         borderRadius: BorderRadius.circular(12)),
                     child: Text(
-                      'App Version: $_appVersion\nRooms: ${_rooms.length} | Tenants: ${_tenants.length} | Expenses: ${_expenses.length}\nLast Backup: $_lastBackup',
+                      'App Version: $_appVersion • Partner: $_pLabel\nRooms: ${_rooms.length} | Tenants: ${_tenants.length} | Expenses: ${_expenses.length}\nLast Backup: $_lastBackup',
                       style: const TextStyle(fontSize: 12, color: Colors.black87),
                     ),
                   ),
@@ -2273,7 +2733,7 @@ class _PropertyHomeState extends State<PropertyHome>
           mainAxisSize: MainAxisSize.min,
           children: [
             Text('Property Management',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
             Text('EasyRent $_appVersion',
                 style: TextStyle(fontSize: 10, color: Colors.grey)),
           ],
@@ -2287,6 +2747,11 @@ class _PropertyHomeState extends State<PropertyHome>
               widget.onThemeChanged?.call(_darkMode);
             },
             icon: Icon(_darkMode ? Icons.light_mode : Icons.dark_mode_outlined),
+          ),
+          IconButton(
+            tooltip: 'Partner ($_pLabel)',
+            onPressed: _showPartnerDialog,
+            icon: const Icon(Icons.handshake_outlined, color: _purple),
           ),
           IconButton(
             onPressed: _showLockDialog,
@@ -2329,6 +2794,7 @@ class _PropertyHomeState extends State<PropertyHome>
                       (e) => ExpenseCard(
                         expense: e,
                         formattedDate: _fmt(e.date),
+                        partnerName: _pLabel,
                         onEdit: () => _showExpenseDialog(exp: e),
                         onDelete: () => _deleteExpense(e),
                       ),
