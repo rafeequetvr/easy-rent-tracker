@@ -99,13 +99,25 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
 
   int _pCol(String k, [String? kind]) => _partnerTxns
       .where((x) => x['monthKey'] == k && (kind == null ? (x['kind'] == 'rent' || x['kind'] == 'deposit') : x['kind'] == kind))
-      .fold(0, (a, x) => a + _i(x['amount'], 0));
-  int _pHand(String k) => _partnerTxns.where((x) => x['monthKey'] == k && x['kind'] == 'handover').fold(0, (a, x) => a + _i(x['amount'], 0));
-  int _pExp(String k) => _expenses.where((e) => e.monthKey == k && e.paidBy == 'partner').fold(0, (a, e) => a + e.amount);
-  int _pNetAll() =>
-      _partnerTxns.where((x) => x['kind'] == 'rent' || x['kind'] == 'deposit').fold(0, (a, x) => a + _i(x['amount'], 0)) -
-      _expenses.where((e) => e.paidBy == 'partner').fold(0, (a, e) => a + e.amount) -
-      _partnerTxns.where((x) => x['kind'] == 'handover').fold(0, (a, x) => a + _i(x['amount'], 0));
+      .fold<int>(0, (a, x) => a + _i(x['amount'], 0));
+
+  int _pHand(String k) => _partnerTxns
+      .where((x) => x['monthKey'] == k && x['kind'] == 'handover')
+      .fold<int>(0, (a, x) => a + _i(x['amount'], 0));
+
+  int _pExp(String k) => _expenses
+      .where((e) => e.monthKey == k && e.paidBy == 'partner')
+      .fold<int>(0, (a, e) => a + e.amount);
+
+  int _pNetAll() => (_partnerTxns
+          .where((x) => x['kind'] == 'rent' || x['kind'] == 'deposit')
+          .fold<int>(0, (a, x) => a + _i(x['amount'], 0)) -
+      _expenses
+          .where((e) => e.paidBy == 'partner')
+          .fold<int>(0, (a, e) => a + e.amount) -
+      _partnerTxns
+          .where((x) => x['kind'] == 'handover')
+          .fold<int>(0, (a, x) => a + _i(x['amount'], 0))).toInt();
 
   int _paid(Tenant t, [String? k]) => _i((_payments[k ?? _mKey] as Map?)?[t.id]?['paid'], 0);
   int _rent(Tenant t, [String? k]) => _i((_payments[k ?? _mKey] as Map?)?[t.id]?['rent'], t.monthlyRent);
@@ -130,7 +142,8 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
     return DateTime(py, pm, t.dueDay.clamp(1, DateTime(py, pm + 1, 0).day));
   }
 
-  int _daysBetween(DateTime a, DateTime b) => DateTime.utc(b.year, b.month, b.day).difference(DateTime.utc(a.year, a.month, a.day)).inDays.clamp(0, 99999);
+  int _daysBetween(DateTime a, DateTime b) =>
+      DateTime.utc(b.year, b.month, b.day).difference(DateTime.utc(a.year, a.month, a.day)).inDays.clamp(0, 99999);
 
   int _prevDueRaw(Tenant t, [String? k]) {
     final key = k ?? _mKey;
@@ -144,13 +157,17 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
         tr += _rent(t, mk);
         tp += _paid(t, mk);
       }
-      if (++m > 12) { m = 1; y++; }
+      if (++m > 12) {
+        m = 1;
+        y++;
+      }
     }
     return (tr - tp).clamp(0, 9999999);
   }
 
   int _prevRem(Tenant t, [String? k]) => (_prevDueRaw(t, k ?? _mKey) - _paid(t, k ?? _mKey)).clamp(0, 9999999);
-  int _curRem(Tenant t, [String? k]) => (_rent(t, k ?? _mKey) - (_paid(t, k ?? _mKey) - _prevDueRaw(t, k ?? _mKey)).clamp(0, 9999999)).clamp(0, 9999999);
+  int _curRem(Tenant t, [String? k]) =>
+      (_rent(t, k ?? _mKey) - (_paid(t, k ?? _mKey) - _prevDueRaw(t, k ?? _mKey)).clamp(0, 9999999)).clamp(0, 9999999);
   int _totalDue(Tenant t, [String? k]) => _prevRem(t, k) + _curRem(t, k);
 
   DateTime _due(Tenant t, String k) {
@@ -220,15 +237,22 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
       if (!co) s.upcoming += cr;
       if (pr > 0 || co) s.overdueList.add(t);
     }
-    s.expenses = _expenses.where((e) => e.monthKey == key).fold(0, (a, e) => a + e.amount);
+    s.expenses = _expenses.where((e) => e.monthKey == key).fold<int>(0, (a, e) => a + e.amount);
     return s;
   }
 
   Map<String, dynamic> _backupMap() => {
-        'app': 'EasyRent_Tracker', 'version': 6, 'appVersion': _ver, 'partnerName': _pLabel, 'lastBackupTime': _lastBackup,
-        'rooms': _rooms.map((r) => r.toJson()).toList(), 'tenants': _tenants.map((t) => t.toJson()).toList(),
-        'expenses': _expenses.map((e) => e.toJson()).toList(), 'logs': _logs.map((l) => l.toJson()).toList(),
-        'payments': _payments, 'partnerTxns': _partnerTxns,
+        'app': 'EasyRent_Tracker',
+        'version': 6,
+        'appVersion': _ver,
+        'partnerName': _pLabel,
+        'lastBackupTime': _lastBackup,
+        'rooms': _rooms.map((r) => r.toJson()).toList(),
+        'tenants': _tenants.map((t) => t.toJson()).toList(),
+        'expenses': _expenses.map((e) => e.toJson()).toList(),
+        'logs': _logs.map((l) => l.toJson()).toList(),
+        'payments': _payments,
+        'partnerTxns': _partnerTxns,
       };
 
   Future<void> _saveData() async {
@@ -309,11 +333,15 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
           for (final e in tabs.entries)
             Expanded(
               child: GestureDetector(
-                onTap: () => setState(() { _tab = e.key; if (e.key == 'rooms') _selectedFloor = null; }),
+                onTap: () => setState(() {
+                  _tab = e.key;
+                  if (e.key == 'rooms') _selectedFloor = null;
+                }),
                 child: Container(
                   color: _tab == e.key ? const Color(0xFFDCE2F9) : Colors.transparent,
                   alignment: Alignment.center,
-                  child: Text(e.value, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: _tab == e.key ? const Color(0xFF1E3A8A) : null)),
+                  child: Text(e.value,
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: _tab == e.key ? const Color(0xFF1E3A8A) : null)),
                 ),
               ),
             ),
@@ -328,7 +356,9 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
       return LockScreen(
         expectedPin: _appPin,
         onUnlocked: () => setState(() => _isLocked = false),
-        onBiometricTap: () async { if (await _auth.authenticate() && mounted) setState(() => _isLocked = false); },
+        onBiometricTap: () async {
+          if (await _auth.authenticate() && mounted) setState(() => _isLocked = false);
+        },
         onMessage: _msg,
       );
     }
@@ -354,11 +384,18 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
             onPressed: () => showDialog(
               context: context,
               builder: (_) => PartnerDialog(
-                partnerName: _pLabel, monthName: _mName,
-                monthRent: _pCol(_mKey, 'rent'), monthDeposit: _pCol(_mKey, 'deposit'),
-                monthExpense: _pExp(_mKey), monthHandover: _pHand(_mKey), overallNet: _pNetAll(),
+                partnerName: _pLabel,
+                monthName: _mName,
+                monthRent: _pCol(_mKey, 'rent'),
+                monthDeposit: _pCol(_mKey, 'deposit'),
+                monthExpense: _pExp(_mKey),
+                monthHandover: _pHand(_mKey),
+                overallNet: _pNetAll(),
                 recentTxns: _partnerTxns.take(6).toList(),
-                onSaveName: (nm) { _partnerName = nm; _saveData(); },
+                onSaveName: (nm) {
+                  _partnerName = nm;
+                  _saveData();
+                },
                 onRecordHandover: (amt, note) {
                   _addPTxn('handover', amt, _mKey, note: note);
                   _addLog('Partner Handover: ₹$amt', 'From $_pLabel • $_mName', 'rent');
@@ -371,9 +408,18 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
           ),
           IconButton(
             onPressed: () => openLockSettingsDialog(
-              context: context, currentPin: _appPin, lockEnabled: _lockEnabled,
-              onSave: (on, pin) { setState(() { _lockEnabled = on; _appPin = pin; }); StorageService.saveSettings(pin: pin, lock: on, dark: _darkMode); },
-              onLockNow: () => setState(() => _isLocked = true), onMessage: _msg,
+              context: context,
+              currentPin: _appPin,
+              lockEnabled: _lockEnabled,
+              onSave: (on, pin) {
+                setState(() {
+                  _lockEnabled = on;
+                  _appPin = pin;
+                });
+                StorageService.saveSettings(pin: pin, lock: on, dark: _darkMode);
+              },
+              onLockNow: () => setState(() => _isLocked = true),
+              onMessage: _msg,
             ),
             icon: Icon(_lockEnabled ? Icons.lock_outline : Icons.lock_open_outlined),
           ),
@@ -381,10 +427,14 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
             onPressed: () => showDialog(
               context: context,
               builder: (_) => ReportDialog(
-                monthName: _mName, reportText: _reportText(), overdueTenants: s.overdueList, getTotalDue: _totalDue,
+                monthName: _mName,
+                reportText: _reportText(),
+                overdueTenants: s.overdueList,
+                getTotalDue: _totalDue,
                 getSubtitle: (t) => 'Due: ₹${_totalDue(t)}',
                 onRemind: (t) => Share.share('Hi ${t.name}, your rent due for $_mName is ₹${_totalDue(t)}. Please pay soon.'),
-                onShareCsv: () => Share.share(_reportText()), onMessage: _msg,
+                onShareCsv: () => Share.share(_reportText()),
+                onMessage: _msg,
               ),
             ),
             icon: const Icon(Icons.assessment_outlined),
@@ -393,15 +443,23 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
             onPressed: () => showDialog(
               context: context,
               builder: (_) => BackupDialog(
-                appVersion: _ver, partnerName: _pLabel, roomCount: _rooms.length, tenantCount: _tenants.length,
-                expenseCount: _expenses.length, lastBackup: _lastBackup,
+                appVersion: _ver,
+                partnerName: _pLabel,
+                roomCount: _rooms.length,
+                tenantCount: _tenants.length,
+                expenseCount: _expenses.length,
+                lastBackup: _lastBackup,
                 onExportFile: () async {
                   _lastBackup = _nowStamp();
                   _saveData();
                   final f = StorageService.writeTempFile('EasyRent_Backup.json', jsonEncode(_backupMap()));
                   await Share.shareXFiles([XFile(f.path)]);
                 },
-                onCopyCode: () { _lastBackup = _nowStamp(); _saveData(); Share.share(jsonEncode(_backupMap())); },
+                onCopyCode: () {
+                  _lastBackup = _nowStamp();
+                  _saveData();
+                  Share.share(jsonEncode(_backupMap()));
+                },
                 onRestoreJson: (raw) async => await _confirm('Restore?', 'Replace all data?') && _importJson(raw),
               ),
             ),
@@ -424,7 +482,10 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
                     child: ListTile(
                       title: Text(floors[i], style: const TextStyle(fontWeight: FontWeight.bold)),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: () => setState(() { _selectedFloor = floors[i]; _tab = 'rooms'; }),
+                      onTap: () => setState(() {
+                        _selectedFloor = floors[i];
+                        _tab = 'rooms';
+                      }),
                     ),
                   ),
                 )
@@ -434,9 +495,16 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
                       children: [
                         for (final e in _expenses.where((e) => e.monthKey == _mKey))
                           ExpenseCard(
-                            expense: e, formattedDate: _fmt(e.date), partnerName: _pLabel,
+                            expense: e,
+                            formattedDate: _fmt(e.date),
+                            partnerName: _pLabel,
                             onEdit: () => _openExpense(e),
-                            onDelete: () async { if (await _confirm('Delete?', e.title)) { _expenses.remove(e); _saveData(); } },
+                            onDelete: () async {
+                              if (await _confirm('Delete?', e.title)) {
+                                _expenses.remove(e);
+                                _saveData();
+                              }
+                            },
                           ),
                       ],
                     )
@@ -456,7 +524,8 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
                                 room: room,
                                 activeRoomTenants: _tenants.where((t) => t.roomId == room.id && t.occupiesBedIn(_mKey)).toList(),
                                 vacatedRoomTenants: _tenants.where((t) => t.roomId == room.id && t.isVacated && t.lastMonth == _mKey).toList(),
-                                getRent: _rent, getPaid: _paid,
+                                getRent: _rent,
+                                getPaid: _paid,
                                 getPrevDue: (t) => _prevRem(t, _mKey),
                                 getCurBal: (t) => _curRem(t, _mKey),
                                 isOverdue: (t) => _overdue(t, _mKey),
@@ -479,11 +548,26 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
   }
 
   void _openExpense(ExpenseItem? exp) => openExpenseFormDialog(
-        context: context, exp: exp, defaultDate: DateTime.now(), partnerName: _pLabel, onMessage: _msg,
-        onDelete: exp == null ? null : () { _expenses.remove(exp); _saveData(); },
+        context: context,
+        exp: exp,
+        defaultDate: DateTime.now(),
+        partnerName: _pLabel,
+        onMessage: _msg,
+        onDelete: exp == null
+            ? null
+            : () {
+                _expenses.remove(exp);
+                _saveData();
+              },
         onSave: (title, cat, amt, date, paidBy) {
           final e = exp ?? ExpenseItem(id: _id(), title: '', category: '', amount: 0, date: '', monthKey: '');
-          e..title = title..category = cat..amount = amt..date = _iso(date)..monthKey = _key(date)..paidBy = paidBy;
+          e
+            ..title = title
+            ..category = cat
+            ..amount = amt
+            ..date = _iso(date)
+            ..monthKey = _key(date)
+            ..paidBy = paidBy;
           if (exp == null) _expenses.add(e);
           _addLog('Expense: $title', '₹$amt • By ${_who(paidBy)}', 'expense');
           _saveData();
@@ -491,12 +575,25 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
       );
 
   void _openRoom(RoomModel? room) => openRoomFormDialog(
-        context: context, room: room, defaultFloor: _selectedFloor ?? 'First Floor', onMessage: _msg,
+        context: context,
+        room: room,
+        defaultFloor: _selectedFloor ?? 'First Floor',
+        onMessage: _msg,
         canReduceBeds: (b) => room == null || !_tenants.any((t) => t.roomId == room.id && !t.isVacated && t.bedIndex >= b),
-        onDelete: room == null ? null : () { _rooms.remove(room); _tenants.removeWhere((t) => t.roomId == room.id); _saveData(); },
+        onDelete: room == null
+            ? null
+            : () {
+                _rooms.remove(room);
+                _tenants.removeWhere((t) => t.roomId == room.id);
+                _saveData();
+              },
         onSave: (name, floor, beds, rent) {
           final r = room ?? RoomModel(id: _id(), name: '', floor: '', totalBeds: 4, defaultRent: 4000);
-          r..name = name..floor = floor..totalBeds = beds..defaultRent = rent;
+          r
+            ..name = name
+            ..floor = floor
+            ..totalBeds = beds
+            ..defaultRent = rent;
           if (room == null) _rooms.add(r);
           _saveData();
         },
@@ -505,9 +602,23 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
   void _openBed(RoomModel room, int bed, Tenant? t) {
     if (t == null) {
       openTenantFormDialog(
-        context: context, room: room, bed: bed, partnerName: _pLabel, onMessage: _msg,
+        context: context,
+        room: room,
+        bed: bed,
+        partnerName: _pLabel,
+        onMessage: _msg,
         onSave: (name, phone, rent, due, depT, depP, by) {
-          final n = Tenant(id: _id(), roomId: room.id, bedIndex: bed, name: name, phone: phone, monthlyRent: rent, dueDay: due, depositAmount: depT, depositPaid: depP, joined: _mKey);
+          final n = Tenant(
+              id: _id(),
+              roomId: room.id,
+              bedIndex: bed,
+              name: name,
+              phone: phone,
+              monthlyRent: rent,
+              dueDay: due,
+              depositAmount: depT,
+              depositPaid: depP,
+              joined: _mKey);
           _tenants.add(n);
           if (by == 'partner' && depP > 0) _addPTxn('deposit', depP, _mKey, tid: n.id, note: name);
           _addLog('Joined: $name', '${room.name} • Dep ₹$depP (${_who(by)})', 'deposit', tenantId: n.id);
@@ -520,30 +631,65 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
     showDialog(
       context: context,
       builder: (_) => BedSheetDialog(
-        room: room, tenant: t, monthName: _mName, partnerName: _pLabel,
-        paid: paid, rent: rent, prevRaw: prevRaw, prevRem: _prevRem(t), curRem: _curRem(t),
-        totalDue: _totalDue(t), isOverdue: _overdue(t, _mKey),
+        room: room,
+        tenant: t,
+        monthName: _mName,
+        partnerName: _pLabel,
+        paid: paid,
+        rent: rent,
+        prevRaw: prevRaw,
+        prevRem: _prevRem(t),
+        curRem: _curRem(t),
+        totalDue: _totalDue(t),
+        isOverdue: _overdue(t, _mKey),
         recentLogs: _logs.where((l) => l.tenantId == t.id).take(6).toList(),
         onEditTenant: () => openTenantFormDialog(
-          context: context, room: room, bed: bed, tenant: t, partnerName: _pLabel, onMessage: _msg,
+          context: context,
+          room: room,
+          bed: bed,
+          tenant: t,
+          partnerName: _pLabel,
+          onMessage: _msg,
           onSave: (name, phone, r, due, depT, depP, _) {
-            t..name = name..phone = phone..monthlyRent = r..dueDay = due..depositAmount = depT..depositPaid = depP;
+            t
+              ..name = name
+              ..phone = phone
+              ..monthlyRent = r
+              ..dueDay = due
+              ..depositAmount = depT
+              ..depositPaid = depP;
             _saveData();
           },
         ),
         onOpenVacate: () => showDialog(
           context: context,
           builder: (_) => VacateSettlementDialog(
-            room: room, tenant: t, partnerName: _pLabel, initialVacateDate: DateTime.now(),
-            getLastDueDate: _lastDue, computeCalc: _vacateCalc,
-            onScheduleAutoVacate: ({required fromDate, required vDate, required days, required proRent, required extra, required autoAdjustDep}) {
+            room: room,
+            tenant: t,
+            partnerName: _pLabel,
+            initialVacateDate: DateTime.now(),
+            getLastDueDate: _lastDue,
+            computeCalc: _vacateCalc,
+            onScheduleAutoVacate: (
+                {required fromDate, required vDate, required days, required proRent, required extra, required autoAdjustDep}) {
               final c = _vacateCalc(t, vDate, customFrom: fromDate), vm = c['vMonth'] as String;
               if (c['beforeDue'] == true) _setRent(t, 0, _key(fromDate));
               _setRent(t, proRent + extra, vm);
-              t..vacateDate = _iso(vDate)..autoVacate = true..autoSettleDeposit = autoAdjustDep;
+              t
+                ..vacateDate = _iso(vDate)
+                ..autoVacate = true
+                ..autoSettleDeposit = autoAdjustDep;
               _saveData();
             },
-            onSettleNow: ({required fromDate, required vDate, required days, required proRent, required extra, required autoAdjustDep, required markBalancePaid, required collectedBy}) {
+            onSettleNow: (
+                {required fromDate,
+                required vDate,
+                required days,
+                required proRent,
+                required extra,
+                required autoAdjustDep,
+                required markBalancePaid,
+                required collectedBy}) {
               final c = _vacateCalc(t, vDate, customFrom: fromDate), vm = c['vMonth'] as String;
               if (c['beforeDue'] == true) _setRent(t, 0, _key(fromDate));
               final charge = proRent + extra;
@@ -554,7 +700,12 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
               if (depUsed + cash > 0) _setPaid(t, _paid(t, vm) + depUsed + cash, vm);
               if (autoAdjustDep) t.depositPaid = 0;
               if (cash > 0 && collectedBy == 'partner') _addPTxn('rent', cash, vm, tid: t.id, note: t.name);
-              t..lastMonth = vm..vacateDate = _iso(vDate)..isVacated = true..autoVacate = false..vacateNote = 'Vacated ${_fmt(_iso(vDate))} (${days}d)';
+              t
+                ..lastMonth = vm
+                ..vacateDate = _iso(vDate)
+                ..isVacated = true
+                ..autoVacate = false
+                ..vacateNote = 'Vacated ${_fmt(_iso(vDate))} (${days}d)';
               _addLog('Vacated: ${t.name}', '${room.name} • ${t.vacateNote}', 'deposit', tenantId: t.id);
               _saveData();
             },
@@ -563,15 +714,28 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
         onOpenProRata: () {
           final ld = _lastDue(t, DateTime.now());
           openProRataDialog(
-            context: context, room: room, tenant: t, lastDueFormatted: _fmt(_iso(ld)), initialDays: _daysBetween(ld, DateTime.now()),
+            context: context,
+            room: room,
+            tenant: t,
+            lastDueFormatted: _fmt(_iso(ld)),
+            initialDays: _daysBetween(ld, DateTime.now()),
             onApply: (r, d, adj) {
               _setRent(t, r);
-              if (adj) { final ded = r.clamp(0, t.depositPaid); t.depositPaid -= ded; _setPaid(t, _paid(t) + ded); }
+              if (adj) {
+                final ded = r.clamp(0, t.depositPaid);
+                t.depositPaid -= ded;
+                _setPaid(t, _paid(t) + ded);
+              }
               _saveData();
             },
           );
         },
-        onCancelAutoVacate: () { t..autoVacate = false..vacateDate = ''; _saveData(); },
+        onCancelAutoVacate: () {
+          t
+            ..autoVacate = false
+            ..vacateDate = '';
+          _saveData();
+        },
         onAddRent: (add, by) {
           _setPaid(t, paid + add);
           if (by == 'partner') _addPTxn('rent', add, _mKey, tid: t.id, note: t.name);
@@ -592,7 +756,10 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
           _saveData();
         },
         onResetRent: () async {
-          if (await _confirm('Reset?', 'Set paid to ₹0?')) { _setPaid(t, 0); _saveData(); }
+          if (await _confirm('Reset?', 'Set paid to ₹0?')) {
+            _setPaid(t, 0);
+            _saveData();
+          }
         },
       ),
     );
