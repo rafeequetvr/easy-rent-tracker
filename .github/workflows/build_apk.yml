@@ -60,6 +60,7 @@ jobs:
           name: EasyRent Tracker v${{ env.APP_VERSION }}
           body: "Download EasyRent-Tracker-v${{ env.APP_VERSION }}.apk directly below and install on Android."
           files: EasyRent-Tracker-v${{ env.APP_VERSION }}.apk
+          overwrite_files: true
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
