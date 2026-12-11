@@ -18,7 +18,7 @@ import '../widgets/report_backup_dialogs.dart';
 import '../widgets/form_dialogs.dart';
 import 'lock_screen.dart';
 
-const _ver = 'v1.4.0', _blue = Color(0xFF2563EB), _green = Color(0xFF15803D), _red = Color(0xFFDC2626), _purple = Color(0xFF7C3AED);
+const _ver = 'v1.4.1', _blue = Color(0xFF2563EB), _green = Color(0xFF15803D), _red = Color(0xFFDC2626), _purple = Color(0xFF7C3AED);
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 int _i(dynamic v, int d) => int.tryParse('$v') ?? d;
@@ -322,6 +322,97 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
     return b.toString();
   }
 
+  void _onMenuAction(String action, MonthSummary s) {
+    switch (action) {
+      case 'partner':
+        showDialog(
+          context: context,
+          builder: (_) => PartnerDialog(
+            partnerName: _pLabel,
+            monthName: _mName,
+            monthRent: _pCol(_mKey, 'rent'),
+            monthDeposit: _pCol(_mKey, 'deposit'),
+            monthExpense: _pExp(_mKey),
+            monthHandover: _pHand(_mKey),
+            overallNet: _pNetAll(),
+            recentTxns: _partnerTxns.take(6).toList(),
+            onSaveName: (nm) {
+              _partnerName = nm;
+              _saveData();
+            },
+            onRecordHandover: (amt, note) {
+              _addPTxn('handover', amt, _mKey, note: note);
+              _addLog('Partner Handover: ₹$amt', 'From $_pLabel • $_mName', 'rent');
+              _saveData();
+            },
+            onMessage: _msg,
+          ),
+        );
+        break;
+      case 'report':
+        showDialog(
+          context: context,
+          builder: (_) => ReportDialog(
+            monthName: _mName,
+            reportText: _reportText(),
+            overdueTenants: s.overdueList,
+            getTotalDue: _totalDue,
+            getSubtitle: (t) => 'Due: ₹${_totalDue(t)}',
+            onRemind: (t) => Share.share('Hi ${t.name}, your rent due for $_mName is ₹${_totalDue(t)}. Please pay soon.'),
+            onShareCsv: () => Share.share(_reportText()),
+            onMessage: _msg,
+          ),
+        );
+        break;
+      case 'backup':
+        showDialog(
+          context: context,
+          builder: (_) => BackupDialog(
+            appVersion: _ver,
+            partnerName: _pLabel,
+            roomCount: _rooms.length,
+            tenantCount: _tenants.length,
+            expenseCount: _expenses.length,
+            lastBackup: _lastBackup,
+            onExportFile: () async {
+              _lastBackup = _nowStamp();
+              _saveData();
+              final f = StorageService.writeTempFile('EasyRent_Backup.json', jsonEncode(_backupMap()));
+              await Share.shareXFiles([XFile(f.path)]);
+            },
+            onCopyCode: () {
+              _lastBackup = _nowStamp();
+              _saveData();
+              Share.share(jsonEncode(_backupMap()));
+            },
+            onRestoreJson: (raw) async => await _confirm('Restore?', 'Replace all data?') && _importJson(raw),
+          ),
+        );
+        break;
+      case 'lock':
+        openLockSettingsDialog(
+          context: context,
+          currentPin: _appPin,
+          lockEnabled: _lockEnabled,
+          onSave: (on, pin) {
+            setState(() {
+              _lockEnabled = on;
+              _appPin = pin;
+            });
+            StorageService.saveSettings(pin: pin, lock: on, dark: _darkMode);
+          },
+          onLockNow: () => setState(() => _isLocked = true),
+          onMessage: _msg,
+        );
+        break;
+      case 'theme':
+        setState(() => _darkMode = !_darkMode);
+        StorageService.saveSettings(pin: _appPin, lock: _lockEnabled, dark: _darkMode);
+        widget.onThemeChanged?.call(_darkMode);
+        break;
+    }
+  }
+
   Widget _tabBar() {
     const tabs = {'floors': 'Floors', 'rooms': 'Rooms', 'expenses': 'Expenses', 'history': 'History'};
     return Padding(
@@ -369,105 +460,70 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('EasyRent $_ver', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('EasyRent', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+            Text(_ver, style: TextStyle(fontSize: 10, color: Colors.grey)),
+          ],
+        ),
         actions: [
           IconButton(
-            onPressed: () {
-              setState(() => _darkMode = !_darkMode);
-              StorageService.saveSettings(pin: _appPin, lock: _lockEnabled, dark: _darkMode);
-              widget.onThemeChanged?.call(_darkMode);
-            },
-            icon: Icon(_darkMode ? Icons.light_mode : Icons.dark_mode_outlined),
+            onPressed: () => setState(() => _month = DateTime(_month.year, _month.month - 1)),
+            icon: const Icon(Icons.chevron_left),
           ),
+          Center(child: Text(_mName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13))),
           IconButton(
-            tooltip: 'Partner ($_pLabel)',
-            onPressed: () => showDialog(
-              context: context,
-              builder: (_) => PartnerDialog(
-                partnerName: _pLabel,
-                monthName: _mName,
-                monthRent: _pCol(_mKey, 'rent'),
-                monthDeposit: _pCol(_mKey, 'deposit'),
-                monthExpense: _pExp(_mKey),
-                monthHandover: _pHand(_mKey),
-                overallNet: _pNetAll(),
-                recentTxns: _partnerTxns.take(6).toList(),
-                onSaveName: (nm) {
-                  _partnerName = nm;
-                  _saveData();
-                },
-                onRecordHandover: (amt, note) {
-                  _addPTxn('handover', amt, _mKey, note: note);
-                  _addLog('Partner Handover: ₹$amt', 'From $_pLabel • $_mName', 'rent');
-                  _saveData();
-                },
-                onMessage: _msg,
+            onPressed: () => setState(() => _month = DateTime(_month.year, _month.month + 1)),
+            icon: const Icon(Icons.chevron_right),
+          ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert),
+            onSelected: (v) => _onMenuAction(v, s),
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'partner',
+                child: Row(children: [
+                  const Icon(Icons.handshake_outlined, color: _purple, size: 20),
+                  const SizedBox(width: 10),
+                  Text('Partner ($_pLabel)'),
+                ]),
               ),
-            ),
-            icon: const Icon(Icons.handshake_outlined, color: _purple),
-          ),
-          IconButton(
-            onPressed: () => openLockSettingsDialog(
-              context: context,
-              currentPin: _appPin,
-              lockEnabled: _lockEnabled,
-              onSave: (on, pin) {
-                setState(() {
-                  _lockEnabled = on;
-                  _appPin = pin;
-                });
-                StorageService.saveSettings(pin: pin, lock: on, dark: _darkMode);
-              },
-              onLockNow: () => setState(() => _isLocked = true),
-              onMessage: _msg,
-            ),
-            icon: Icon(_lockEnabled ? Icons.lock_outline : Icons.lock_open_outlined),
-          ),
-          IconButton(
-            onPressed: () => showDialog(
-              context: context,
-              builder: (_) => ReportDialog(
-                monthName: _mName,
-                reportText: _reportText(),
-                overdueTenants: s.overdueList,
-                getTotalDue: _totalDue,
-                getSubtitle: (t) => 'Due: ₹${_totalDue(t)}',
-                onRemind: (t) => Share.share('Hi ${t.name}, your rent due for $_mName is ₹${_totalDue(t)}. Please pay soon.'),
-                onShareCsv: () => Share.share(_reportText()),
-                onMessage: _msg,
+              const PopupMenuItem(
+                value: 'report',
+                child: Row(children: [
+                  Icon(Icons.assessment_outlined, color: _blue, size: 20),
+                  SizedBox(width: 10),
+                  Text('Monthly Report'),
+                ]),
               ),
-            ),
-            icon: const Icon(Icons.assessment_outlined),
-          ),
-          IconButton(
-            onPressed: () => showDialog(
-              context: context,
-              builder: (_) => BackupDialog(
-                appVersion: _ver,
-                partnerName: _pLabel,
-                roomCount: _rooms.length,
-                tenantCount: _tenants.length,
-                expenseCount: _expenses.length,
-                lastBackup: _lastBackup,
-                onExportFile: () async {
-                  _lastBackup = _nowStamp();
-                  _saveData();
-                  final f = StorageService.writeTempFile('EasyRent_Backup.json', jsonEncode(_backupMap()));
-                  await Share.shareXFiles([XFile(f.path)]);
-                },
-                onCopyCode: () {
-                  _lastBackup = _nowStamp();
-                  _saveData();
-                  Share.share(jsonEncode(_backupMap()));
-                },
-                onRestoreJson: (raw) async => await _confirm('Restore?', 'Replace all data?') && _importJson(raw),
+              const PopupMenuItem(
+                value: 'backup',
+                child: Row(children: [
+                  Icon(Icons.cloud_sync_outlined, color: _green, size: 20),
+                  SizedBox(width: 10),
+                  Text('Backup & Restore'),
+                ]),
               ),
-            ),
-            icon: const Icon(Icons.cloud_sync_outlined),
+              PopupMenuItem(
+                value: 'lock',
+                child: Row(children: [
+                  Icon(_lockEnabled ? Icons.lock_outline : Icons.lock_open_outlined, size: 20),
+                  const SizedBox(width: 10),
+                  Text(_lockEnabled ? 'App Lock (On)' : 'App Lock (Off)'),
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'theme',
+                child: Row(children: [
+                  Icon(_darkMode ? Icons.light_mode : Icons.dark_mode_outlined, size: 20),
+                  const SizedBox(width: 10),
+                  Text(_darkMode ? 'Light Mode' : 'Dark Mode'),
+                ]),
+              ),
+            ],
           ),
-          IconButton(onPressed: () => setState(() => _month = DateTime(_month.year, _month.month - 1)), icon: const Icon(Icons.chevron_left)),
-          Center(child: Text(_mName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11))),
-          IconButton(onPressed: () => setState(() => _month = DateTime(_month.year, _month.month + 1)), icon: const Icon(Icons.chevron_right)),
         ],
       ),
       body: Column(children: [
