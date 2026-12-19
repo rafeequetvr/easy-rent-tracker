@@ -304,19 +304,36 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
 
   String _reportText() {
     final s = _summary();
+    final totalBeds = _rooms.fold<int>(0, (a, r) => a + r.totalBeds);
+    final occBeds = _tenants.where((t) => t.occupiesBedIn(_mKey)).length;
+    final vacantBeds = (totalBeds - occBeds).clamp(0, totalBeds);
+    final occPct = totalBeds > 0 ? ((occBeds / totalBeds) * 100).round() : 0;
+    final maxRent = _rooms.fold<int>(0, (a, r) => a + (r.totalBeds * r.defaultRent));
+
     final b = StringBuffer()
       ..writeln('=== EASYRENT REPORT ($_mName) • $_ver ===')
+      ..writeln('\n=== OCCUPANCY ===')
+      ..writeln('Rooms: ${_rooms.length} | Beds: $occBeds/$totalBeds ($occPct% Full)')
+      ..writeln('Vacant Beds: $vacantBeds | Max Potential: ₹$maxRent')
+      ..writeln('\n=== FINANCE ===')
       ..writeln('Expected: ₹${s.expected} | Collected: ₹${s.collected} | Pending: ₹${s.overdue + s.upcoming}')
-      ..writeln('Expenses: ₹${s.expenses} | Net Profit: ₹${s.net} | Deposits: ₹${s.depHeld}');
-    final pr = _pCol(_mKey, 'rent'), pd = _pCol(_mKey, 'deposit'), pe = _pExp(_mKey), ph = _pHand(_mKey);
-    if (pr + pd + pe + ph > 0 || _pNetAll() != 0) {
-      b.writeln('\n=== PARTNER ($_pLabel) ===\nCollected: ₹${pr + pd} | Exp: ₹$pe | Handover: ₹$ph | Month Bal: ₹${pr + pd - pe - ph} | All Bal: ₹${_pNetAll()}');
-    }
-    b.writeln('\n=== BY ROOM ===');
+      ..writeln('Expenses: ₹${s.expenses} | Net Profit: ₹${s.net} | Deposits: ₹${s.depHeld}')
+      ..writeln('\n=== BY ROOM ===');
+
     for (final r in _rooms) {
-      b.writeln('[${r.name}]');
-      for (final t in _tenants.where((t) => t.activeIn(_mKey) && t.roomId == r.id)) {
-        b.writeln(' • ${t.name}: Rent ₹${_rent(t)} | Paid ₹${_paid(t)} | Bal ₹${_totalDue(t)}');
+      final roomOcc = _tenants.where((t) => t.occupiesBedIn(_mKey) && t.roomId == r.id).length;
+      final roomVac = (r.totalBeds - roomOcc).clamp(0, r.totalBeds);
+      b.writeln('[${r.name}] • $roomOcc/${r.totalBeds} Occupied • $roomVac Vacant');
+      final roomTenants = _tenants.where((t) => t.activeIn(_mKey) && t.roomId == r.id);
+      if (roomTenants.isEmpty) {
+        b.writeln(' • All beds vacant');
+      } else {
+        for (final t in roomTenants) {
+          final vTag = t.isVacated && t.lastMonth == _mKey
+              ? ' [Vacated${t.vacateDate.isNotEmpty ? ' ${_fmt(t.vacateDate)}' : ''}]'
+              : '';
+          b.writeln(' • ${t.name}$vTag: Rent ₹${_rent(t)} | Paid ₹${_paid(t)} | Bal ₹${_totalDue(t)}');
+        }
       }
     }
     return b.toString();
