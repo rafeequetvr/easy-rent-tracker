@@ -18,7 +18,7 @@ import '../widgets/report_backup_dialogs.dart';
 import '../widgets/form_dialogs.dart';
 import 'lock_screen.dart';
 
-const _ver = 'v1.4.2', _blue = Color(0xFF2563EB), _green = Color(0xFF15803D), _red = Color(0xFFDC2626), _purple = Color(0xFF7C3AED);
+const _ver = 'v1.4.4', _blue = Color(0xFF2563EB), _green = Color(0xFF15803D), _red = Color(0xFFDC2626), _purple = Color(0xFF7C3AED);
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 int _i(dynamic v, int d) => int.tryParse('$v') ?? d;
@@ -162,12 +162,12 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
         y++;
       }
     }
-    return (tr - tp).clamp(0, 9999999);
+    return (tr - tp).clamp(0, 9999999).toInt();
   }
 
-  int _prevRem(Tenant t, [String? k]) => (_prevDueRaw(t, k ?? _mKey) - _paid(t, k ?? _mKey)).clamp(0, 9999999);
+  int _prevRem(Tenant t, [String? k]) => (_prevDueRaw(t, k ?? _mKey) - _paid(t, k ?? _mKey)).clamp(0, 9999999).toInt();
   int _curRem(Tenant t, [String? k]) =>
-      (_rent(t, k ?? _mKey) - (_paid(t, k ?? _mKey) - _prevDueRaw(t, k ?? _mKey)).clamp(0, 9999999)).clamp(0, 9999999);
+      (_rent(t, k ?? _mKey) - (_paid(t, k ?? _mKey) - _prevDueRaw(t, k ?? _mKey)).clamp(0, 9999999)).clamp(0, 9999999).toInt();
   int _totalDue(Tenant t, [String? k]) => _prevRem(t, k) + _curRem(t, k);
 
   DateTime _due(Tenant t, String k) {
@@ -206,7 +206,7 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
         if (c['beforeDue'] == true) _setRent(t, 0, _key(from));
         if (t.autoSettleDeposit && t.depositPaid > 0) {
           final req = (c['prevDue'] as int) + _rent(t, vm);
-          final adj = (req - (c['paidNow'] as int)).clamp(0, t.depositPaid);
+          final adj = (req - (c['paidNow'] as int)).clamp(0, t.depositPaid).toInt();
           if (adj > 0) _setPaid(t, _paid(t, vm) + adj, vm);
           t.depositPaid = 0;
         }
@@ -231,7 +231,7 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
       s.prevDue += _prevDueRaw(t, key);
       s.collected += _paid(t, key);
       s.depHeld += t.depositPaid;
-      if (t.occupiesBedIn(key)) s.depPending += (t.depositAmount - t.depositPaid).clamp(0, t.depositAmount);
+      if (t.occupiesBedIn(key)) s.depPending += (t.depositAmount - t.depositPaid).clamp(0, t.depositAmount).toInt();
       final pr = _prevRem(t, key), cr = _curRem(t, key), co = cr > 0 && !DateTime.now().isBefore(_due(t, key));
       s.overdue += pr + (co ? cr : 0);
       if (!co) s.upcoming += cr;
@@ -306,7 +306,7 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
     final s = _summary();
     final totalBeds = _rooms.fold<int>(0, (a, r) => a + r.totalBeds);
     final occBeds = _tenants.where((t) => t.occupiesBedIn(_mKey)).length;
-    final vacantBeds = (totalBeds - occBeds).clamp(0, totalBeds);
+    final vacantBeds = (totalBeds - occBeds).clamp(0, totalBeds).toInt();
     final occPct = totalBeds > 0 ? ((occBeds / totalBeds) * 100).round() : 0;
     final maxRent = _rooms.fold<int>(0, (a, r) => a + (r.totalBeds * r.defaultRent));
 
@@ -322,7 +322,7 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
 
     for (final r in _rooms) {
       final roomOcc = _tenants.where((t) => t.occupiesBedIn(_mKey) && t.roomId == r.id).length;
-      final roomVac = (r.totalBeds - roomOcc).clamp(0, r.totalBeds);
+      final roomVac = (r.totalBeds - roomOcc).clamp(0, r.totalBeds).toInt();
       b.writeln('[${r.name}] • $roomOcc/${r.totalBeds} Occupied • $roomVac Vacant');
       final roomTenants = _tenants.where((t) => t.activeIn(_mKey) && t.roomId == r.id);
       if (roomTenants.isEmpty) {
@@ -337,6 +337,293 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
       }
     }
     return b.toString();
+  }
+
+  void _openBreakdown(String metric, MonthSummary s) {
+    const amber = Color(0xFFD97706);
+    final active = _tenants.where((t) => t.activeIn(_mKey)).toList();
+    SummaryBreakdownData data;
+
+    switch (metric) {
+      case 'occupancy':
+        final totalBeds = _rooms.fold<int>(0, (a, r) => a + r.totalBeds);
+        final occBeds = _tenants.where((t) => t.occupiesBedIn(_mKey)).length;
+        final vacBeds = (totalBeds - occBeds).clamp(0, totalBeds).toInt();
+        final pct = totalBeds > 0 ? ((occBeds / totalBeds) * 100).round() : 0;
+        final maxRent = _rooms.fold<int>(0, (a, r) => a + (r.totalBeds * r.defaultRent));
+        final occItems = <BreakdownLine>[];
+        for (final r in _rooms) {
+          final ro = _tenants.where((t) => t.occupiesBedIn(_mKey) && t.roomId == r.id).length;
+          final rv = (r.totalBeds - ro).clamp(0, r.totalBeds).toInt();
+          occItems.add(BreakdownLine(
+            r.name,
+            0,
+            subtitle: '${r.floor} • Vacant: $rv',
+            valueText: '$ro/${r.totalBeds} Full',
+            color: rv == 0 ? _green : _blue,
+          ));
+        }
+        data = SummaryBreakdownData(
+          title: 'Occupancy ($_mName)',
+          formula: 'Occupancy % = (Occupied Beds ÷ Total Beds) × 100',
+          total: occBeds,
+          totalText: '$occBeds/$totalBeds ($pct%)',
+          color: _blue,
+          splitLines: [
+            BreakdownLine('Total Rooms', 0, valueText: '${_rooms.length}'),
+            BreakdownLine('Occupied Beds', 0, valueText: '$occBeds', color: _green),
+            BreakdownLine('Vacant Beds', 0, valueText: '$vacBeds', color: amber),
+            BreakdownLine('Max Rent Potential', maxRent, color: _blue),
+          ],
+          items: occItems,
+          note: 'ഈ മാസം Vacate ആയവരെ Occupied Beds-ൽ ഉൾപ്പെടുത്തിയിട്ടില്ല.',
+        );
+        break;
+
+      case 'expected':
+        data = SummaryBreakdownData(
+          title: 'Expected Rent ($_mName)',
+          formula: 'Expected = ഈ മാസം Active ആയ എല്ലാ വാടകക്കാരുടെയും വാടകയുടെ ആകെ തുക (Prev Due ഒഴികെ)',
+          total: s.expected,
+          color: _blue,
+          splitLines: [
+            BreakdownLine('Current Month Expected', s.expected, color: _blue),
+            if (s.prevDue > 0) BreakdownLine('Prev Due (Carry Forward)', s.prevDue, color: amber),
+            if (s.prevDue > 0) BreakdownLine('Total Receivable', s.expected + s.prevDue, color: _blue, isTotal: true),
+          ],
+          items: [
+            for (final t in active)
+              BreakdownLine(
+                t.name,
+                _rent(t),
+                subtitle: '${_roomName(t.roomId)} • Bed ${t.bedIndex + 1}${t.isVacated && t.lastMonth == _mKey ? ' • [Vacated]' : ''}',
+                color: _blue,
+              ),
+          ],
+        );
+        break;
+
+      case 'prevDue':
+        var totClr = 0;
+        var totRem = 0;
+        final items = <BreakdownLine>[];
+        for (final t in active) {
+          final raw = _prevDueRaw(t, _mKey);
+          if (raw <= 0) continue;
+          final rem = _prevRem(t, _mKey);
+          final clr = raw - rem;
+          totClr += clr;
+          totRem += rem;
+          items.add(BreakdownLine(
+            t.name,
+            raw,
+            subtitle: '${_roomName(t.roomId)} • Cleared: ₹$clr • Remaining: ₹$rem',
+            color: rem > 0 ? _red : _green,
+          ));
+        }
+        data = SummaryBreakdownData(
+          title: 'Prev Due Carry Forward',
+          formula: 'Prev Due = ചേർന്ന മാസം മുതൽ കഴിഞ്ഞ മാസം വരെയുള്ള (ആകെ Rent − ആകെ Paid)',
+          total: s.prevDue,
+          color: amber,
+          splitLines: [
+            BreakdownLine('Cleared This Month', totClr, color: _green),
+            BreakdownLine('Still Remaining', totRem, color: _red),
+            BreakdownLine('Total Carry Forward', s.prevDue, color: amber, isTotal: true),
+          ],
+          items: items,
+        );
+        break;
+
+      case 'collected':
+        final pRent = _pCol(_mKey, 'rent');
+        final meRent = s.collected - pRent;
+        final colItems = <BreakdownLine>[];
+        for (final t in active) {
+          final p = _paid(t);
+          if (p <= 0) continue;
+          final tp = _partnerTxns
+              .where((x) => x['tenantId'] == t.id && x['monthKey'] == _mKey && x['kind'] == 'rent')
+              .fold<int>(0, (a, x) => a + _i(x['amount'], 0));
+          final whoTxt = tp > 0
+              ? (tp >= p ? '$_pLabel: ₹$tp' : '$_pLabel: ₹$tp, Me: ₹${p - tp}')
+              : 'Me: ₹$p';
+          colItems.add(BreakdownLine(
+            t.name,
+            p,
+            subtitle: '${_roomName(t.roomId)} • $whoTxt${t.isVacated && t.lastMonth == _mKey ? ' • [Vacated]' : ''}',
+            color: _green,
+          ));
+        }
+        data = SummaryBreakdownData(
+          title: 'Collected Rent ($_mName)',
+          formula: 'Collected = ഈ മാസം രേഖപ്പെടുത്തിയ ആകെ വാടക പേയ്‌മെന്റുകൾ',
+          total: s.collected,
+          color: _green,
+          splitLines: [
+            BreakdownLine('Collected by Me', meRent, color: _blue),
+            if (pRent > 0) BreakdownLine('Collected by $_pLabel', pRent, color: _purple),
+            BreakdownLine('Total Collected', s.collected, color: _green, isTotal: true),
+          ],
+          items: colItems,
+        );
+        break;
+
+      case 'overdue':
+        var prevSum = 0;
+        var curOdSum = 0;
+        final items = <BreakdownLine>[];
+        for (final t in active) {
+          final pr = _prevRem(t, _mKey);
+          final cr = _curRem(t, _mKey);
+          final co = cr > 0 && !DateTime.now().isBefore(_due(t, _mKey));
+          final amt = pr + (co ? cr : 0);
+          if (amt <= 0) continue;
+          prevSum += pr;
+          if (co) curOdSum += cr;
+          final parts = <String>[_roomName(t.roomId)];
+          if (pr > 0) parts.add('Prev ₹$pr');
+          if (co) parts.add('Cur ₹$cr (Due ${_fmt(_iso(_due(t, _mKey)))})');
+          items.add(BreakdownLine(t.name, amt, subtitle: parts.join(' • '), color: _red));
+        }
+        data = SummaryBreakdownData(
+          title: 'Overdue ($_mName)',
+          formula: 'Overdue = Prev Due Remaining + Due Date കഴിഞ്ഞ ഈ മാസത്തെ ബാക്കി വാടക',
+          total: s.overdue,
+          color: _red,
+          splitLines: [
+            BreakdownLine('Prev Due Remaining', prevSum, color: amber),
+            BreakdownLine('Current Rent Overdue', curOdSum, color: _red),
+            BreakdownLine('Total Overdue', s.overdue, color: _red, isTotal: true),
+          ],
+          items: items,
+        );
+        break;
+
+      case 'upcoming':
+        final items = <BreakdownLine>[];
+        for (final t in active) {
+          final cr = _curRem(t, _mKey);
+          final co = cr > 0 && !DateTime.now().isBefore(_due(t, _mKey));
+          if (!co && cr > 0) {
+            items.add(BreakdownLine(
+              t.name,
+              cr,
+              subtitle: '${_roomName(t.roomId)} • Due ${_fmt(_iso(_due(t, _mKey)))} • Rent ₹${_rent(t)}',
+              color: amber,
+            ));
+          }
+        }
+        data = SummaryBreakdownData(
+          title: 'Not Yet Due ($_mName)',
+          formula: 'Not Yet Due = Due Date എത്താത്ത ഈ മാസത്തെ ബാക്കി വാടക',
+          total: s.upcoming,
+          color: amber,
+          items: items,
+        );
+        break;
+
+      case 'expenses':
+        final mExp = _expenses.where((e) => e.monthKey == _mKey).toList();
+        final pExp = _pExp(_mKey);
+        final meExp = s.expenses - pExp;
+        final catMap = <String, int>{};
+        for (final e in mExp) {
+          catMap[e.category] = (catMap[e.category] ?? 0) + e.amount;
+        }
+        data = SummaryBreakdownData(
+          title: 'Expenses ($_mName)',
+          formula: 'Expenses = ഈ മാസത്തെ എല്ലാ ചെലവ് എൻട്രികളുടെയും ആകെ തുക',
+          total: s.expenses,
+          color: _red,
+          splitLines: [
+            BreakdownLine('Paid by Me', meExp, color: _blue),
+            if (pExp > 0) BreakdownLine('Paid by $_pLabel', pExp, color: _purple),
+            for (final c in catMap.entries) BreakdownLine('Category: ${c.key}', c.value),
+            BreakdownLine('Total Expenses', s.expenses, color: _red, isTotal: true),
+          ],
+          items: [
+            for (final e in mExp)
+              BreakdownLine(
+                e.title,
+                e.amount,
+                subtitle: '${e.category} • ${_fmt(e.date)} • By ${_who(e.paidBy)}',
+                color: _red,
+              ),
+          ],
+        );
+        break;
+
+      case 'net':
+        final catMap = <String, int>{};
+        for (final e in _expenses.where((e) => e.monthKey == _mKey)) {
+          catMap[e.category] = (catMap[e.category] ?? 0) + e.amount;
+        }
+        data = SummaryBreakdownData(
+          title: 'Net Profit ($_mName)',
+          formula: 'Net Profit = Collected Rent − Expenses',
+          total: s.net,
+          color: s.net >= 0 ? _green : _red,
+          splitLines: [
+            BreakdownLine('Collected Rent', s.collected, color: _green),
+            BreakdownLine('Total Expenses', s.expenses, color: _red, isNegative: true),
+            BreakdownLine('Net Profit', s.net, color: s.net >= 0 ? _green : _red, isTotal: true),
+          ],
+          items: [
+            BreakdownLine('Rent Collected', s.collected, color: _green),
+            for (final c in catMap.entries)
+              BreakdownLine('Expense: ${c.key}', c.value, color: _red, isNegative: true),
+          ],
+          note: 'Security Deposit (₹${s.depHeld}) തിരിച്ചുകൊടുക്കേണ്ട തുകയായതിനാൽ Net Profit-ൽ കൂട്ടിയിട്ടില്ല.',
+        );
+        break;
+
+      case 'depHeld':
+        data = SummaryBreakdownData(
+          title: 'Security Deposits Held',
+          formula: 'Deposits Held = ഈ മാസം Active ആയ വാടകക്കാരിൽ നിന്ന് കയ്യിലുള്ള ആകെ Deposit',
+          total: s.depHeld,
+          color: Colors.teal,
+          items: [
+            for (final t in active)
+              if (t.depositPaid > 0)
+                BreakdownLine(
+                  t.name,
+                  t.depositPaid,
+                  subtitle: '${_roomName(t.roomId)} • Agreed ₹${t.depositAmount}',
+                  color: Colors.teal,
+                ),
+          ],
+        );
+        break;
+
+      case 'depPending':
+        final items = <BreakdownLine>[];
+        for (final t in _tenants.where((t) => t.occupiesBedIn(_mKey))) {
+          final pend = (t.depositAmount - t.depositPaid).clamp(0, t.depositAmount).toInt();
+          if (pend > 0) {
+            items.add(BreakdownLine(
+              t.name,
+              pend,
+              subtitle: '${_roomName(t.roomId)} • Agreed ₹${t.depositAmount} − Paid ₹${t.depositPaid}',
+              color: amber,
+            ));
+          }
+        }
+        data = SummaryBreakdownData(
+          title: 'Deposit Pending',
+          formula: 'Deposit Pending = നിലവിൽ ബെഡിലുള്ളവരുടെ (Agreed Deposit − Paid Deposit)',
+          total: s.depPending,
+          color: amber,
+          items: items,
+        );
+        break;
+
+      default:
+        return;
+    }
+
+    showSummaryBreakdown(context, data);
   }
 
   void _onMenuAction(String action, MonthSummary s) {
@@ -544,7 +831,12 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
         ],
       ),
       body: Column(children: [
-        SummaryChips(summary: s),
+        SummaryChips(
+          summary: s,
+          occupiedBeds: _tenants.where((t) => t.occupiesBedIn(_mKey)).length,
+          totalBeds: _rooms.fold<int>(0, (a, r) => a + r.totalBeds),
+          onTapChip: (metric) => _openBreakdown(metric, s),
+        ),
         _tabBar(),
         Expanded(
           child: _tab == 'floors'
@@ -769,7 +1061,7 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
               _setRent(t, charge, vm);
               final rem = ((c['prevDue'] as int) + charge) - (c['paidNow'] as int);
               final depUsed = autoAdjustDep ? t.depositPaid : 0;
-              final cash = markBalancePaid ? (rem - depUsed).clamp(0, 9999999) : 0;
+              final cash = markBalancePaid ? (rem - depUsed).clamp(0, 9999999).toInt() : 0;
               if (depUsed + cash > 0) _setPaid(t, _paid(t, vm) + depUsed + cash, vm);
               if (autoAdjustDep) t.depositPaid = 0;
               if (cash > 0 && collectedBy == 'partner') _addPTxn('rent', cash, vm, tid: t.id, note: t.name);
@@ -795,7 +1087,7 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
             onApply: (r, d, adj) {
               _setRent(t, r);
               if (adj) {
-                final ded = r.clamp(0, t.depositPaid);
+                final ded = r.clamp(0, t.depositPaid).toInt();
                 t.depositPaid -= ded;
                 _setPaid(t, _paid(t) + ded);
               }
@@ -816,7 +1108,7 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
           _saveData();
         },
         onFullRent: (by) {
-          final full = prevRaw + rent, diff = (full - paid).clamp(0, 9999999);
+          final full = prevRaw + rent, diff = (full - paid).clamp(0, 9999999).toInt();
           _setPaid(t, full);
           if (diff > 0 && by == 'partner') _addPTxn('rent', diff, _mKey, tid: t.id, note: t.name);
           _addLog('Full Rent: ₹$full', '${t.name} • By ${_who(by)}', 'rent', tenantId: t.id);
