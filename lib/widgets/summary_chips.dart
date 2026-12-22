@@ -1,20 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/tenant.dart';
 
-class MonthSummary {
-  int expected = 0;
-  int prevDue = 0;
-  int collected = 0;
-  int overdue = 0;
-  int upcoming = 0;
-  int expenses = 0;
-  int depHeld = 0;
-  int depPending = 0;
-  List<Tenant> overdueList = [];
-
-  int get net => collected - expenses;
-}
-
 class BreakdownLine {
   final String label;
   final String? subtitle;
