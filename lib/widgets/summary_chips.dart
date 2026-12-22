@@ -121,9 +121,9 @@ void showSummaryBreakdown(BuildContext context, SummaryBreakdownData data) {
                 width: double.infinity,
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: data.color.withOpacity(0.1),
+                  color: data.color.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: data.color.withOpacity(0.3)),
+                  border: Border.all(color: data.color.withValues(alpha: 0.3)),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -297,7 +297,7 @@ class SummaryChips extends StatelessWidget {
       return Padding(
         padding: const EdgeInsets.only(right: 8),
         child: Material(
-          color: isDark ? color.withOpacity(0.18) : color.withOpacity(0.09),
+          color: color.withValues(alpha: isDark ? 0.18 : 0.09),
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
             onTap: onTapChip == null ? null : () => onTapChip!(key),
@@ -306,7 +306,7 @@ class SummaryChips extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: color.withOpacity(0.32)),
+                border: Border.all(color: color.withValues(alpha: 0.32)),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
