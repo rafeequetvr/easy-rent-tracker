@@ -18,7 +18,7 @@ import '../widgets/report_backup_dialogs.dart';
 import '../widgets/form_dialogs.dart';
 import 'lock_screen.dart';
 
-const _ver = 'v1.4.1', _blue = Color(0xFF2563EB), _green = Color(0xFF15803D), _red = Color(0xFFDC2626), _purple = Color(0xFF7C3AED);
+const _ver = 'v1.4.2', _blue = Color(0xFF2563EB), _green = Color(0xFF15803D), _red = Color(0xFFDC2626), _purple = Color(0xFF7C3AED);
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 int _i(dynamic v, int d) => int.tryParse('$v') ?? d;
@@ -604,7 +604,7 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
                                 isOverdue: (t) => _overdue(t, _mKey),
                                 onEditRoom: () => _openRoom(room),
                                 onTapBed: (bed, t) => _openBed(room, bed, t),
-                                onTapVacated: (vt) => _msg('${vt.name}: ${vt.vacateNote}'),
+                                onTapVacated: (vt) => _showVacatedSheet(room, vt),
                               ),
                           ],
                         ),
@@ -831,9 +831,160 @@ class _PropertyHomeState extends State<PropertyHome> with WidgetsBindingObserver
         onResetRent: () async {
           if (await _confirm('Reset?', 'Set paid to ₹0?')) {
             _setPaid(t, 0);
+            _partnerTxns.removeWhere((x) =>
+                x['tenantId'] == t.id &&
+                x['monthKey'] == _mKey &&
+                x['kind'] == 'rent');
+            _addLog('Rent Reset to ₹0', '${t.name} (${room.name}) • $_mName',
+                'info', tenantId: t.id);
             _saveData();
           }
         },
+      ),
+    );
+  }
+
+  void _showVacatedSheet(RoomModel room, Tenant t) {
+    final amtC = TextEditingController(text: '${_paid(t)}');
+    final pRentTxns = _partnerTxns
+        .where((x) =>
+            x['tenantId'] == t.id &&
+            x['monthKey'] == _mKey &&
+            x['kind'] == 'rent')
+        .toList();
+    final pRentSum = pRentTxns.fold<int>(0, (a, x) => a + _i(x['amount'], 0));
+    final pAmtC = TextEditingController(text: '$pRentSum');
+    final totDue = _totalDue(t);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${t.name} (Vacated)'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('${room.name} • Bed ${t.bedIndex + 1}',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              if (t.vacateNote.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(t.vacateNote, style: const TextStyle(fontSize: 12)),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                '$_mName Rent: ₹${_rent(t)} • Paid: ₹${_paid(t)} • Due: ₹$totDue',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: totDue > 0 ? _red : _green,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: amtC,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Correct Paid Amount (₹)',
+                  prefixText: '₹ ',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (pRentTxns.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: pAmtC,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: '$_pLabel Rent Collected (₹)',
+                    prefixText: '₹ ',
+                    helperText: 'Set 0 to remove partner rent entry',
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 6),
+              const Text(
+                'Deposit adjust ചെയ്തിട്ടുണ്ടെങ്കിൽ, Deposit തുകയും + കിട്ടിയ പണവും ചേർത്തതാണ് Paid Amount.',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              final taken = _tenants.any((x) =>
+                  x.id != t.id &&
+                  x.roomId == room.id &&
+                  x.bedIndex == t.bedIndex &&
+                  x.occupiesBedIn(_mKey));
+              if (taken) {
+                _msg('Bed ${t.bedIndex + 1} is already occupied.');
+                return;
+              }
+              if (!await _confirm('Undo vacate for ${t.name}?',
+                  'Deposit adjust ചെയ്തിരുന്നെങ്കിൽ Edit Tenant-ൽ പോയി Deposit വീണ്ടും ചേർക്കാൻ മറക്കരുത്.')) {
+                return;
+              }
+              t
+                ..isVacated = false
+                ..lastMonth = ''
+                ..vacateDate = ''
+                ..autoVacate = false;
+              _addLog('Vacate Undone: ${t.name}',
+                  '${room.name} (Bed ${t.bedIndex + 1})', 'info',
+                  tenantId: t.id);
+              _saveData();
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Undo Vacate', style: TextStyle(color: _blue)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final newPaid = int.tryParse(amtC.text.trim()) ?? -1;
+              if (newPaid < 0) {
+                _msg('Enter a valid amount');
+                return;
+              }
+              if (pRentTxns.isNotEmpty) {
+                final newPRent = int.tryParse(pAmtC.text.trim()) ?? -1;
+                if (newPRent < 0) {
+                  _msg('Enter a valid partner amount');
+                  return;
+                }
+                if (newPRent != pRentSum) {
+                  _partnerTxns.removeWhere((x) =>
+                      x['tenantId'] == t.id &&
+                      x['monthKey'] == _mKey &&
+                      x['kind'] == 'rent');
+                  if (newPRent > 0) {
+                    _addPTxn('rent', newPRent, _mKey,
+                        tid: t.id, note: '${t.name} (Corrected)');
+                  }
+                }
+              }
+              final oldPaid = _paid(t);
+              _setPaid(t, newPaid);
+              _addLog(
+                'Vacated Paid Fixed: ₹$oldPaid → ₹$newPaid',
+                '${t.name} (${room.name}) • $_mName',
+                'info',
+                tenantId: t.id,
+              );
+              _saveData();
+              Navigator.pop(ctx);
+              _msg('Paid amount updated to ₹$newPaid');
+            },
+            child: const Text('Save'),
+          ),
+        ],
       ),
     );
   }
